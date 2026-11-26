@@ -93,4 +93,12 @@ profile grt-bible /usr/bin/grt-bible {
   owner /run/user/@{uid}/{,**} rw,
   owner /tmp/{,**} rw,
   owner /dev/shm/** rw,
+
+  # The desktop's GTK theme, read-only. Without it the program is drawn in
+  # GTK's default and the theme file is a denial at every start: found on the
+  # GRT OS images, in a real session, 26 November 2026.
+  /usr/share/themes/{,**} r,
+  # GTK asks for udmabuf to share buffers with the GPU and does without it.
+  # Refused, and not logged: a denial nobody acts on hides the ones that matter.
+  deny /dev/udmabuf rw,
 }
