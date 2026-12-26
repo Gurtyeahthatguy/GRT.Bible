@@ -6,15 +6,21 @@ import { openGuide } from './guide.js';
 import { renderMarkup, splitRange } from './markup.js';
 import { isGreek, isHebrew, transliterateGreek } from './original.js';
 import { closeOverlay, openOverlay, toast } from './overlay.js';
-import { formatReference, splitOsis } from './reference.js';
+import { compareOsis, formatReference, splitOsis } from './reference.js';
 import { mapTab, placesSection, timelineTab } from './atlas.js';
 import { referencesCanvas } from './graph.js';
+import { peopleSection, peopleTab } from './people.js';
+import { synopsisTab } from './synopsis.js';
+import { FILTER_COLORS } from './filters.js';
+import { changedWords, markChanged } from './diff.js';
 
 export const LIBRARY_TABS = [
   { id: 'passage', label: 'This passage' },
   { id: 'word', label: 'Word', words: true },
   { id: 'dictionary', label: 'Dictionary', kind: 'dictionary' },
   { id: 'books', label: 'Books', kind: 'book' },
+  { id: 'synopsis', label: 'Synopsis', kind: 'harmony' },
+  { id: 'people', label: 'People', kind: 'people' },
   { id: 'map', label: 'Map', kind: 'atlas' },
   { id: 'timeline', label: 'Timeline', kind: 'atlas' },
   { id: 'installed', label: 'Installed' },
@@ -29,6 +35,7 @@ export const KIND_LABELS = {
   apparatus: ['Critical apparatus', 'Critical apparatuses'],
   harmony: ['Harmony of the Gospels', 'Harmonies of the Gospels'],
   atlas: ['Atlas of places and events', 'Atlases'],
+  people: ['People of the Bible', 'People of the Bible'],
 };
 
 const SCHEME_LABELS = {
@@ -115,6 +122,17 @@ function handlersFor(ctx, module = null) {
     onRef: (range, button) => preview(ctx, range, button),
     onKey: (key) => ctx.openEntry?.(module, key),
   };
+}
+
+/** Adds a visual filter, or turns on the one that is already there. */
+export function addFilter(ctx, kind, value, label) {
+  if (!value?.trim()) return;
+  const list = ctx.settings().filters || [];
+  const same = list.find((f) => f.kind === kind && f.value.toLowerCase() === value.toLowerCase());
+  const used = new Set(list.map((f) => f.color));
+  const color = FILTER_COLORS.find((c) => !used.has(c)) || FILTER_COLORS[list.length % FILTER_COLORS.length];
+  ctx.setSetting('filters', same ? list.map((f) => (f === same ? { ...f, on: true } : f)) : [...list, { id: `f${Date.now().toString(36)}`, kind, value, label, color, on: true }]);
+  toast(`“${label}” is coloured in the text. Settings › Visual filters changes or removes it.`, 5000);
 }
 
 // This passage
@@ -297,10 +315,60 @@ async function passageTab(container, ctx) {
     h('span', { class: 'fine' }, ctx.hasSelection() ? ' · the selected verse' : ' · the first verse in view, or select one'), ' ',
     h('button', { type: 'button', class: 'quiet', title: 'The passage with your notes, the commentaries, the variants and the words, to print or send to GRT Paper', onclick: () => ctx.print('sheet') }, 'Study sheet…')));
   const quiet = (promise) => promise.catch(() => null);
-  const [numbering, refs, variants, parallels, commentary, topics, places] = await Promise.all([
-    quiet(numberingSection(ctx, at)), crossReferences(ctx, at), quiet(apparatusSection(ctx, at)), quiet(parallelsSection(ctx, at)),
-    commentarySection(ctx, at, container), quiet(topicsSection(ctx, at)), quiet(placesSection(ctx, at))]);
-  container.append(...[numbering, refs, variants, parallels, commentary, topics, places].filter(Boolean));
+  const [numbering, mine, refs, variants, parallels, commentary, books, topics, people, places, versions] = await Promise.all([
+    quiet(numberingSection(ctx, at)), quiet(notesSection(ctx, at)), crossReferences(ctx, at), quiet(apparatusSection(ctx, at)), quiet(parallelsSection(ctx, at)),
+    commentarySection(ctx, at, container), quiet(booksSection(ctx, at)), quiet(topicsSection(ctx, at)), quiet(peopleSection(ctx, at)),
+    quiet(placesSection(ctx, at)), quiet(translationsSection(ctx, at))]);
+  container.append(h('nav', { class: 'row fine passage-jump', 'aria-label': 'Sections of the guide' },
+    [mine, refs, variants, parallels, commentary, books, topics, people, places, versions].filter(Boolean).map((s) => {
+      const title = s.querySelector('h3')?.textContent;
+      return title ? h('button', { type: 'button', class: 'link', onclick: () => s.scrollIntoView?.({ block: 'start' }) }, title) : null;
+    })));
+  container.append(...[numbering, mine, refs, variants, parallels, commentary, books, topics, people, places, versions].filter(Boolean));
+}
+
+/** The reader's notes that touch the verse. */
+async function notesSection(ctx, at) {
+  const notes = ctx.user().notes.filter((n) => compareOsis(n.start, at) <= 0 && compareOsis(at, n.end || n.start) <= 0);
+  if (!notes.length) return null;
+  return h('section', { class: 'lib-section' }, h('h3', {}, 'Your notes'),
+    notes.map((n) => h('article', { class: 'card' },
+      n.quote ? h('p', { class: 'note-quote' }, `“${n.quote}”`) : null,
+      h('p', {}, withBreaks(n.text || '(empty)')),
+      n.tags?.length ? h('p', { class: 'tags' }, n.tags.map((t) => `#${t}`).join(' ')) : null)));
+}
+
+/** Sections of the installed books, the Catechism and the Fathers among them, that cite the verse. */
+async function booksSection(ctx, at) {
+  const sets = await api.booksCiting(at);
+  if (!sets.length) return null;
+  return h('section', { class: 'lib-section' }, h('h3', {}, 'In the books'),
+    sets.map((set) => h('details', { open: sets.length <= 2 },
+      h('summary', {}, `${set.module} · ${set.title} (${set.total})`),
+      h('ul', { class: 'cited' }, set.items.map((c) => h('li', {},
+        h('button', { type: 'button', class: 'link', onclick: () => ctx.openEntry?.(set.module, c.key, c.id) }, c.title || c.key),
+        c.path?.length ? h('span', { class: 'fine' }, ` · ${c.path.slice(-2).join(' › ')}`) : null))),
+      set.total > set.items.length ? h('p', { class: 'fine' }, `The first ${set.items.length} of ${set.total}, in the order of the book.`) : null)));
+}
+
+/** The verse in every installed translation; words that differ from the first of the same language are marked. */
+async function translationsSection(ctx, at) {
+  const bibles = ctx.modules().filter((m) => m.kind === 'bible' || !m.kind);
+  const current = ctx.module();
+  const ordered = [current, ...bibles.filter((m) => m.abbreviation !== current.abbreviation)];
+  const texts = await Promise.all(ordered.map((m) => api.verseTexts(m.abbreviation, [at]).then((t) => t[0]).catch(() => null)));
+  const rows = ordered.map((m, i) => ({ m, text: texts[i] })).filter((r) => r.text);
+  if (rows.length < 2) return null;
+  const firstOf = new Map();
+  for (const r of rows) if (!firstOf.has(r.m.language)) firstOf.set(r.m.language, r);
+  return h('section', { class: 'lib-section translations' }, h('h3', {}, 'In every translation'),
+    h('p', { class: 'fine' }, 'Marked: words that differ from the first translation of the same language.'),
+    h('dl', { class: 'versions' }, rows.map((r) => {
+      const base = firstOf.get(r.m.language);
+      const marked = base !== r ? markChanged(r.text, changedWords(base.text, r.text).right).nodes : [r.text];
+      return [h('dt', { title: r.m.title }, r.m.abbreviation),
+        h('dd', { lang: r.m.language, dir: r.m.direction || 'ltr' }, marked)];
+    })));
 }
 
 // Word
@@ -355,7 +423,9 @@ async function wordTab(container, ctx) {
       focus.form ? h('p', { class: 'fine' }, `${focus.form}${focus.parsing ? `: ${focus.parsing}` : ''}`) : null),
     h('div', { class: 'row' },
       h('button', { type: 'button', onclick: () => ctx.search(query) }, 'Find every occurrence'),
-      study.total ? exportButton : null),
+      study.total ? exportButton : null,
+      h('button', { type: 'button', onclick: () => addFilter(ctx, 'lemma', study.strong || study.lemma, study.lemma || study.strong) }, 'Colour this word'),
+      focus.short ? h('button', { type: 'button', onclick: () => addFilter(ctx, 'form', focus.short, focus.short) }, 'Colour this form') : null),
     h('section', { class: 'lib-section' },
       h('h3', {}, `${study.total} ${study.total === 1 ? 'occurrence' : 'occurrences'} in ${study.module}`),
       h('ul', { class: 'bars' }, study.books.map(([book, n]) => h('li', {},
@@ -436,18 +506,19 @@ async function dictionaryTab(container, ctx, options = {}) {
   });
   container.append(h('div', { class: 'search-form' }, picker, input), list, article);
   const found = await search();
-  if (options.key) show(await api.entryByKey(chosen.abbreviation, options.key) || (found[0] && await api.entry(chosen.abbreviation, found[0].id)));
+  if (options.id) show(await api.entry(chosen.abbreviation, options.id));
+  else if (options.key) show(await api.entryByKey(chosen.abbreviation, options.key) || (found[0] && await api.entry(chosen.abbreviation, found[0].id)));
 }
 
 // Books
 
-async function booksTab(container, ctx) {
+async function booksTab(container, ctx, options = {}) {
   const books = ctx.modules().filter((m) => m.kind === 'book');
   if (!books.length) {
     container.append(empty('No book is installed.'));
     return;
   }
-  const chosen = books.find((m) => m.abbreviation === ctx.settings().library.book) || books[0];
+  const chosen = books.find((m) => m.abbreviation === (options.module || ctx.settings().library.book)) || books[0];
   const picker = h('select', { 'aria-label': 'Book' }, books.map((m) => h('option', { value: m.abbreviation }, `${m.abbreviation} · ${m.title}`)));
   picker.value = chosen.abbreviation;
   picker.addEventListener('change', () => {
@@ -480,6 +551,14 @@ async function booksTab(container, ctx) {
   };
   container.append(picker, trail, list, article);
   await open(null);
+  // A search result opens its section directly.
+  if (options.id) {
+    const row = await api.entry(chosen.abbreviation, options.id);
+    if (row) {
+      clear(list);
+      clear(article, h('h3', {}, row.title || '·'), row.body ? renderMarkup(row.body, handlersFor(ctx)) : null);
+    }
+  }
 }
 
 /** How the verse is numbered in each installed translation, shown only where the numbers differ. */
@@ -648,7 +727,7 @@ function installedTab(container, ctx) {
   draw();
 }
 
-const RENDERERS = { passage: passageTab, word: wordTab, dictionary: dictionaryTab, books: booksTab, map: mapTab, timeline: timelineTab, installed: installedTab };
+const RENDERERS = { passage: passageTab, word: wordTab, dictionary: dictionaryTab, books: booksTab, synopsis: synopsisTab, people: peopleTab, map: mapTab, timeline: timelineTab, installed: installedTab };
 
 export async function renderLibrary(container, tab, ctx, options = {}) {
   const renderer = RENDERERS[tab] || passageTab;

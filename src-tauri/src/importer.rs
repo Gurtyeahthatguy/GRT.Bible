@@ -67,7 +67,7 @@ fn is_sword(path: &Path) -> bool {
     std::fs::read(path)
         .ok()
         .and_then(|bytes| zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok())
-        .map(|a| a.file_names().any(|n| n.to_lowercase().starts_with("mods.d/")))
+        .map(|a| a.file_names().filter_map(Result::ok).any(|n| n.to_lowercase().starts_with("mods.d/")))
         .unwrap_or(false)
 }
 

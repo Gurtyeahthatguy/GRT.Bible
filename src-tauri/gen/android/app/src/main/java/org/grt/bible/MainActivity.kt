@@ -28,6 +28,16 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     webView.addJavascriptInterface(SystemBars(), "grtSystemBars")
     webView.addJavascriptInterface(Printer(webView), "grtPrint")
+    webView.addJavascriptInterface(Widget(), "grtWidget")
+  }
+
+  /** Hands the home-screen widget the days ahead, so it shows the right one without the program. */
+  inner class Widget {
+    @JavascriptInterface
+    fun update(days: String) {
+      if (days.length > 200_000) return
+      TodayWidget.store(applicationContext, days)
+    }
   }
 
   /** Hands the page to the system's print service, which also saves it as a PDF. */

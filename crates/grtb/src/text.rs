@@ -7,10 +7,32 @@ use unicode_normalization::UnicodeNormalization;
 pub fn fold(text: &str, language: &str) -> String {
     let latin = language == "la";
     let mut out = String::with_capacity(text.len());
-    for ch in text.nfd() {
-        if is_combining_mark(ch) {
+    let mut decomposed = String::new();
+    for first in text.chars() {
+        // ASCII needs no decomposition; the rest is decomposed one character at a time, which drops the same marks.
+        if first.is_ascii() {
+            let lower = first.to_ascii_lowercase();
+            out.push(match lower {
+                'j' if latin => 'i',
+                'v' if latin => 'u',
+                other => other,
+            });
             continue;
         }
+        decomposed.clear();
+        decomposed.extend(std::iter::once(first).nfd());
+        for ch in decomposed.chars() {
+            fold_char(ch, latin, &mut out);
+        }
+    }
+    out
+}
+
+fn fold_char(ch: char, latin: bool, out: &mut String) {
+    if is_combining_mark(ch) {
+        return;
+    }
+    {
         match ch {
             // Hebrew maqaf and paseq join or separate words.
             '\u{05BE}' | '\u{05C0}' => out.push(' '),
@@ -30,7 +52,6 @@ pub fn fold(text: &str, language: &str) -> String {
             }
         }
     }
-    out
 }
 
 /// A printed word without the punctuation around it; vowel points and accents stay.
@@ -80,6 +101,25 @@ fn tokens(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folding_a_character_at_a_time_matches_the_whole_text() {
+        let whole = |text: &str, latin: bool| {
+            let mut out = String::new();
+            for ch in text.nfd() {
+                fold_char(ch, latin, &mut out);
+            }
+            out
+        };
+        for (text, language) in [
+            ("Ἐν ἀρχῇ ἦν ὁ λόγος, καὶ ὁ λόγος ἦν πρὸς τὸν θεόν.", "grc"),
+            ("בְּרֵאשִׁ֖ית בָּרָ֣א אֱלֹהִ֑ים אֵ֥ת הַשָּׁמַ֖יִם", "hbo"),
+            ("Jesus Christus vivit, Æternum œconomia", "la"),
+            ("Così è: perché l'Uomo’s café naïve Ǆ ﬁ", "it"),
+        ] {
+            assert_eq!(fold(text, language), whole(text, language == "la"), "{text}");
+        }
+    }
 
     #[test]
     fn accents_and_case() {

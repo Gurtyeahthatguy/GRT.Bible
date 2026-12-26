@@ -1,0 +1,13 @@
+# The advisories cargo-audit lets pass; deny.toml gives the reason for each.
+[advisories]
+ignore = [
+  "RUSTSEC-2024-0429", "RUSTSEC-2024-0370",
+  "RUSTSEC-2025-0075", "RUSTSEC-2025-0080", "RUSTSEC-2025-0081", "RUSTSEC-2025-0098", "RUSTSEC-2025-0100",
+  "RUSTSEC-2026-0370", "RUSTSEC-2026-0371", "RUSTSEC-2026-0372", "RUSTSEC-2026-0620",
+  # chrono is in Cargo.lock only as an optional dependency of serde_with, which tauri-utils builds without it.
+  "RUSTSEC-2026-0543",
+]
+
+[output]
+deny = ["unsound", "yanked"]
+quiet = false

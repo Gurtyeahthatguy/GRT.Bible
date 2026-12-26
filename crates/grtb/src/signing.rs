@@ -84,6 +84,21 @@ pub fn sign(path: &Path, seed: &[u8; 32]) -> Result<String, String> {
     Ok(hex(key.verifying_key().as_bytes()))
 }
 
+/// Signs a release file as it is, for `openssl pkeyutl -verify -rawin`; it cannot pass for a module signature,
+/// whose message starts with "GRT", while every line of SHA256SUMS starts with a hex digit.
+pub fn sign_file(data: &[u8], seed: &[u8; 32]) -> [u8; 64] {
+    SigningKey::from_bytes(seed).sign(data).to_bytes()
+}
+
+/// Who signed a release file, if the signature matches it and the key is one the program knows.
+pub fn check_file(data: &[u8], signature: &[u8]) -> Option<&'static str> {
+    let signature = Signature::from_slice(signature).ok()?;
+    TRUSTED.iter().find_map(|(by, key)| {
+        let public = VerifyingKey::from_bytes(&unhex::<32>(key)?).ok()?;
+        public.verify(data, &signature).ok().map(|_| *by)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +142,19 @@ mod tests {
         drop(db);
         let refused = check(&Module::open(&path).unwrap()).unwrap_err();
         assert!(refused.contains("changed after it was signed"), "{refused}");
+    }
+
+    #[test]
+    fn a_release_file_signature_checks_only_against_its_own_text() {
+        let seed = [3u8; 32];
+        let sums = b"0123abcd  grt-bible.deb\n";
+        let signature = sign_file(sums, &seed);
+        let public = VerifyingKey::from_bytes(&unhex::<32>(&public_key(&seed)).unwrap()).unwrap();
+        assert!(public.verify(sums, &Signature::from_bytes(&signature)).is_ok());
+        assert!(public.verify(b"0123abcd  grt-bible.rpm\n", &Signature::from_bytes(&signature)).is_err());
+        // A key the program does not know is named by nobody.
+        assert_eq!(check_file(sums, &signature), None);
+        assert_eq!(check_file(sums, &[0u8; 10]), None);
     }
 
     #[test]

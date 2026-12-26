@@ -63,7 +63,7 @@ function chapterOf(at) {
   return s ? { first: `${s.book}.${s.chapter}.0`, last: `${s.book}.${s.chapter}.999`, book: s.book, chapter: s.chapter } : null;
 }
 
-async function verseList(ctx, spans, limit = 40) {
+export async function verseList(ctx, spans, limit = 40) {
   const ranges = spans.map((s) => splitRange(s)).filter(Boolean).slice(0, limit);
   const { rangeLabels, preview } = await import('./library.js');
   const labels = await rangeLabels(ctx, ranges);

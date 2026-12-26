@@ -6,12 +6,18 @@ import { liturgySection } from './liturgy.js';
 import { notesCanvas } from './graph.js';
 import { findPhrase } from './phrase.js';
 import { renderPlans } from './plans.js';
+import { renderPrayer, todayPrayer } from './prayer.js';
+import { memorise, renderReview, reviewLine } from './review.js';
+import { bookCoverage, streaks, weekly } from './stats.js';
+import { BY_OSIS } from './books.js';
 import { toast } from './overlay.js';
 import { compareOsis } from './reference.js';
 import { HIGHLIGHT_COLORS } from './settings.js';
 
 export const STUDY_TABS = [
   { id: 'today', label: 'Today' },
+  { id: 'prayer', label: 'Prayer' },
+  { id: 'review', label: 'Review' },
   { id: 'notes', label: 'Notes' },
   { id: 'plans', label: 'Plans' },
   { id: 'highlights', label: 'Highlights' },
@@ -37,8 +43,15 @@ function empty(text) {
 }
 
 async function today(container, ctx) {
+  const waiting = reviewLine(ctx);
+  if (waiting) container.append(waiting);
   try {
     container.append(await liturgySection(ctx));
+  } catch (error) {
+    container.append(empty(String(error)));
+  }
+  try {
+    container.append(await todayPrayer(ctx));
   } catch (error) {
     container.append(empty(String(error)));
   }
@@ -58,7 +71,16 @@ async function today(container, ctx) {
       h('h3', {}, 'Verse of the day'),
       h('blockquote', {}, verses.map((v) => v.text.replace(/\n/g, ' ')).join(' ')),
       h('p', { class: 'votd-ref' }, `${label} (${module.abbreviation})`),
-      h('button', { onclick: () => ctx.openPlace(module.abbreviation, first.book, first.chapter, first.verse, lastVerse) }, 'Read the chapter')),
+      h('div', { class: 'row' },
+        h('button', { onclick: () => ctx.openPlace(module.abbreviation, first.book, first.chapter, first.verse, lastVerse) }, 'Read the chapter'),
+        h('button', {
+          onclick: (event) => {
+            const added = memorise(ctx.user(), start, end);
+            if (added) ctx.saveUser();
+            event.target.textContent = added ? 'Added to Review' : 'Already in Review';
+            event.target.disabled = true;
+          },
+        }, 'Memorise'))),
   );
 }
 
@@ -331,13 +353,44 @@ function noteCard(ctx, note, d, all, labelOf) {
     linker);
 }
 
+/** What the highlights and bookmarks tabs are showing, kept while the program runs. */
+const shown = { color: '', category: '', folder: null };
+
+/** A text box that offers the names already in use, and saves on change. */
+let fields = 0;
+
+function nameField(label, value, names, onchange) {
+  const id = `names-${label.replace(/\W+/g, '-').toLowerCase()}-${++fields}`;
+  const input = h('input', { type: 'text', value: value || '', placeholder: label, 'aria-label': label, list: id, class: 'name-field' });
+  input.addEventListener('change', () => onchange(input.value.trim()));
+  return [input, h('datalist', { id }, names.map((n) => h('option', { value: n })))];
+}
+
+function picker(label, options, value, onchange) {
+  const select = h('select', { 'aria-label': label }, options.map(([v, text]) => h('option', { value: v, selected: v === value }, text)));
+  select.addEventListener('change', () => onchange(select.value));
+  return select;
+}
+
 async function highlights(container, ctx) {
   const user = ctx.user();
   if (!user.highlights.length) {
     container.append(empty('Nothing highlighted yet.'));
     return;
   }
-  const sorted = [...user.highlights].sort((a, b) => compareOsis(a.start, b.start));
+  const categories = [...new Set(user.highlights.map((x) => x.category).filter(Boolean))].sort();
+  const redraw = () => ctx.refresh();
+  container.append(h('div', { class: 'row study-filters' },
+    picker('Colour', [['', 'Every colour'], ...HIGHLIGHT_COLORS.map((c) => [c, c[0].toUpperCase() + c.slice(1)])], shown.color, (v) => { shown.color = v; redraw(); }),
+    categories.length ? picker('Category', [['', 'Every category'], ['-', 'Without a category'], ...categories.map((c) => [c, c])], shown.category, (v) => { shown.category = v; redraw(); }) : null));
+  const sorted = [...user.highlights]
+    .filter((x) => !shown.color || (x.color || 'yellow') === shown.color)
+    .filter((x) => !shown.category || (shown.category === '-' ? !x.category : x.category === shown.category))
+    .sort((a, b) => compareOsis(a.start, b.start));
+  if (!sorted.length) {
+    container.append(empty('No highlight answers to these filters.'));
+    return;
+  }
   const described = await describe(ctx, sorted.map((x) => x.start));
   for (const [i, hl] of sorted.entries()) {
     const d = described[i];
@@ -353,7 +406,11 @@ async function highlights(container, ctx) {
               ctx.refresh();
             },
           }, 'Remove')),
-        d.text ? h('p', { class: 'quote' }, d.text.replace(/\n/g, ' ')) : null),
+        d.text ? h('p', { class: 'quote' }, d.text.replace(/\n/g, ' ')) : null,
+        h('div', { class: 'row' }, nameField('Category', hl.category, categories, (v) => {
+          hl.category = v;
+          ctx.saveUser();
+        }))),
     );
   }
 }
@@ -364,11 +421,44 @@ async function bookmarks(container, ctx) {
     container.append(empty('No bookmarks yet.'));
     return;
   }
-  const described = await describe(ctx, user.bookmarks.map((b) => b.ref));
-  for (const [i, mark] of user.bookmarks.entries()) {
-    const d = described[i];
-    container.append(
-      h('article', { class: 'card' },
+  const folders = [...new Set(user.bookmarks.map((b) => b.folder).filter(Boolean))].sort();
+  if (shown.folder && !folders.includes(shown.folder)) shown.folder = null;
+  if (folders.length) {
+    container.append(h('div', { class: 'row study-filters' },
+      picker('Folder', [['', 'Every folder'], ...folders.map((f) => [f, f])], shown.folder || '', (v) => { shown.folder = v || null; ctx.refresh(); })));
+  }
+  const described = new Map((await describe(ctx, user.bookmarks.map((b) => b.ref))).map((d, i) => [user.bookmarks[i], d]));
+  const groups = new Map();
+  for (const mark of user.bookmarks) {
+    if (shown.folder && mark.folder !== shown.folder) continue;
+    const list = groups.get(mark.folder || '') || [];
+    list.push(mark);
+    groups.set(mark.folder || '', list);
+  }
+  const order = [...groups.keys()].sort((a, b) => (a === '') - (b === '') || a.localeCompare(b));
+  for (const folder of order) {
+    const marks = groups.get(folder);
+    const rename = folder ? h('button', {
+      type: 'button',
+      class: 'link',
+      onclick: () => {
+        const [input, list] = nameField('Folder name', folder, folders, (v) => {
+          for (const b of user.bookmarks) {
+            if (b.folder === folder) {
+              b.folder = v;
+            }
+          }
+          if (shown.folder === folder) shown.folder = v || null;
+          ctx.saveUser();
+          ctx.refresh();
+        });
+        rename.replaceWith(input, list);
+        input.focus();
+      },
+    }, 'Rename') : null;
+    const cards = marks.map((mark) => {
+      const d = described.get(mark);
+      return h('article', { class: 'card' },
         h('header', {},
           h('button', { class: 'link', onclick: () => d.place && ctx.openPlace(ctx.module().abbreviation, d.place.book, d.place.chapter, d.place.verse) }, mark.label || d.label),
           h('button', {
@@ -379,12 +469,55 @@ async function bookmarks(container, ctx) {
               ctx.refresh();
             },
           }, 'Remove')),
-        d.text ? h('p', { class: 'quote' }, d.text.replace(/\n/g, ' ')) : null),
-    );
+        d.text ? h('p', { class: 'quote' }, d.text.replace(/\n/g, ' ')) : null,
+        h('div', { class: 'row' }, nameField('Folder', mark.folder, folders, (v) => {
+          mark.folder = v;
+          ctx.saveUser();
+          ctx.refresh();
+        })));
+    });
+    container.append(folders.length
+      ? h('details', { class: 'folder', open: true }, h('summary', {}, h('strong', {}, folder || 'Not in a folder'), h('span', { class: 'fine' }, ` ${marks.length} `), rename), cards)
+      : cards);
   }
 }
 
+/** Streaks, weeks and books: kept in the reader's file, shown to nobody else. */
+function readingStats(ctx) {
+  const days = ctx.user().days || [];
+  if (!days.some((d) => d.chapters.length)) return null;
+  const module = ctx.module();
+  const counts = Object.fromEntries(module.books.map((b) => [b.osis, b.chapters]));
+  const { current, longest } = streaks(days);
+  const weeks = weekly(days, 12);
+  const top = Math.max(1, ...weeks);
+  const coverage = bookCoverage(days, counts);
+  const total = new Set(days.flatMap((d) => d.chapters)).size;
+  const part = (testament) => {
+    const books = module.books.filter((b) => BY_OSIS.get(b.osis)?.testament === testament);
+    const of = books.reduce((n, b) => n + b.chapters, 0);
+    const read = coverage.filter((c) => BY_OSIS.get(c.book)?.testament === testament).reduce((n, c) => n + c.read, 0);
+    return of ? `${read} of ${of} chapters (${Math.round((read / of) * 100)}%)` : '';
+  };
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  return h('section', { class: 'reading-stats' },
+    h('h3', {}, 'Your reading'),
+    h('p', {}, `${plural(current, 'day', 'days')} in a row now, ${plural(longest, 'day', 'days')} at most; ${plural(total, 'chapter', 'different chapters')} opened on ${plural(days.filter((d) => d.chapters.length).length, 'day', 'days')}.`),
+    h('div', { class: 'week-bars', role: 'img', 'aria-label': `Chapters opened in the last twelve weeks, oldest first: ${weeks.join(', ')}` },
+      weeks.map((n, i) => h('span', { class: 'week-bar', title: `${i === 11 ? 'This week' : `${11 - i} weeks ago`}: ${n}`, style: `height: ${Math.round((n / top) * 100)}%` }))),
+    h('p', { class: 'fine' }, 'Chapters a week, the last twelve weeks.'),
+    h('p', {}, `Old Testament: ${part('OT')}. New Testament: ${part('NT')}.`),
+    h('details', {}, h('summary', {}, `Books opened (${coverage.length})`),
+      h('ul', { class: 'book-coverage' }, coverage.map((c) => h('li', {},
+        h('span', {}, ctx.chapterLabel(module.abbreviation, c.book, 0).replace(/\s*0$/, '')),
+        h('progress', { max: c.of, value: c.read, 'aria-label': `${c.read} of ${c.of}` }),
+        h('span', { class: 'fine' }, `${c.read}/${c.of}`))))),
+    h('p', { class: 'fine' }, 'Counted from the chapters you open. They stay in your data file and are shown to nobody.'));
+}
+
 async function history(container, ctx) {
+  const stats = readingStats(ctx);
+  if (stats) container.append(stats);
   const entries = ctx.user().reading.history || [];
   if (!entries.length) {
     container.append(empty('Chapters you read will be listed here.'));
@@ -414,7 +547,7 @@ async function history(container, ctx) {
   container.append(list);
 }
 
-const RENDERERS = { today, notes, plans: renderPlans, highlights, bookmarks, history };
+const RENDERERS = { today, prayer: renderPrayer, review: renderReview, notes, plans: renderPlans, highlights, bookmarks, history };
 
 export async function renderStudy(container, tab, ctx) {
   const renderer = RENDERERS[tab] || today;

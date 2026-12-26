@@ -156,6 +156,20 @@ function fakeBackend() {
       case 'plugin:dialog|ask': return true;
       case 'save_text': files[args.path] = args.text; return null;
       case 'user_save': saved.user = structuredClone(args.data); return null;
+      case 'user_merge': return {
+        data: { ...structuredClone(saved.user ?? {}), notes: [...(saved.user?.notes ?? []), { id: 'phone1', start: 'John.1.1', end: 'John.1.1', text: 'Written on the phone.' }] },
+        report: { added: 1, updated: 2, removed: 0 },
+      };
+      case 'library_search': return args.module
+        ? [{ module: args.module, title: 'Easton', kind: 'dictionary', total: 3, hits: [{ id: 3, key: 'ZION', title: 'ZION', snippet: 'A hill of Jerusalem.', span: null }] }]
+        : [
+          { module: 'EAS', title: 'Easton', kind: 'dictionary', total: 3, hits: [{ id: 1, key: 'AARON', title: 'AARON', snippet: 'Brother of Moses, the first high priest.', span: null }, { id: 2, key: 'MOSES', title: 'MOSES', snippet: 'The lawgiver, brother of Aaron.', span: null }] },
+          { module: 'CAT', title: 'Catena', kind: 'commentary', total: 1, hits: [{ id: 9, key: '', title: '', snippet: 'On Aaron and his rod.', span: 'Num.17.8-Num.17.10' }] }];
+      case 'user_backups': return [
+        { name: 'user-2026-12-05T143200Z-00.grt', taken: '2026-12-05T143200Z', notes: 3, highlights: 1, bookmarks: 0 },
+        { name: 'user-2026-12-04T090000Z-00.grt', taken: '2026-12-04T090000Z', notes: 1, highlights: 0, bookmarks: 2 }];
+      case 'user_restore': return { notes: [{ id: 'old', start: 'Gen.1.1', end: 'Gen.1.1', text: 'From the copy.' }] };
+      case 'protections': return { platform: 'linux', confinement: 'grt-bible (enforce)', internet_sockets: 0, local_sockets: 0, unreadable: 0, connect_src: "'self' ipc: http://ipc.localhost", bundled: 8, signed: 16, unsigned: 1, unknown_key: 0, data_dir: '/home/x/.local/share/org.grt.bible' };
       case 'settings_save': saved.settings = structuredClone(args.settings); return null;
       default: return null;
     }
@@ -176,12 +190,24 @@ function key(target, name, extra = {}) {
   target.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, ...extra }));
 }
 
+const phone = {
+  matches: false,
+  listeners: [],
+  addEventListener(_, f) { this.listeners.push(f); },
+  set(on) { this.matches = on; for (const f of this.listeners) f(); },
+};
+
 beforeAll(async () => {
   document.body.innerHTML = /<body>([\s\S]*)<\/body>/.exec(indexHtml)[1].replace(/<script[\s\S]*?<\/script>/g, '');
   backend = fakeBackend();
   window.__GRT_TEST__ = true;
   window.__TAURI__ = { core: { invoke: backend.invoke } };
   Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn(async () => {}) }, configurable: true });
+  // jsdom draws nothing; the picture editor is shown without its drawing.
+  HTMLCanvasElement.prototype.getContext = () => null;
+  // The width of a phone, off unless a test turns it on.
+  const query = window.matchMedia;
+  window.matchMedia = (text) => (text === '(max-width: 640px)' ? phone : query.call(window, text));
   app = await import('../src/js/main.js');
   await app.boot();
   await wait(50);
@@ -384,7 +410,7 @@ describe('the interface', () => {
     await wait(120);
     const panel = document.querySelector('#panel');
     expect(panel.querySelector('.panel-head h2').textContent).toBe('Library');
-    expect([...panel.querySelectorAll('.tabs button')].map((b) => b.textContent)).toEqual(['This passage', 'Word', 'Dictionary', 'Map', 'Timeline', 'Installed']);
+    expect([...panel.querySelectorAll('.tabs button')].map((b) => b.textContent)).toEqual(['This passage', 'Word', 'Dictionary', 'Synopsis', 'Map', 'Timeline', 'Installed']);
     const group = panel.querySelector('.group');
     expect(group.querySelector('b').textContent).toBe('beginning ');
     const refs = [...group.querySelectorAll('.ref')];
@@ -531,6 +557,7 @@ describe('the interface', () => {
     key(document.body, 'ArrowDown', { shiftKey: true });
     await wait();
     expect([...document.querySelectorAll('#reader .verse.selected')].map((v) => v.dataset.verse)).toEqual(['2', '3']);
+    expect(document.querySelector('#announce').textContent).toMatch(/selected\.$/);
     expect(document.querySelector('.skip-link').getAttribute('href')).toBe('#reader');
     const nameless = [];
     const check = (where) => {
@@ -541,19 +568,65 @@ describe('the interface', () => {
         if (!name) nameless.push(`${where}: ${el.outerHTML.slice(0, 80)}`);
       }
     };
-    for (const tab of ['This passage', 'Word', 'Dictionary', 'Map', 'Timeline', 'Installed']) {
+    for (const tab of ['This passage', 'Word', 'Dictionary', 'Synopsis', 'Map', 'Timeline', 'Installed']) {
       [...panel.querySelectorAll('.tabs button')].find((b) => b.textContent === tab).click();
       await wait(200);
       check(`Library ${tab}`);
     }
     document.querySelector('#btn-study').click();
     await wait(100);
-    for (const tab of ['Today', 'Notes', 'Plans', 'Highlights', 'Bookmarks', 'History']) {
+    for (const tab of ['Today', 'Prayer', 'Review', 'Notes', 'Plans', 'Highlights', 'Bookmarks', 'History']) {
       [...document.querySelectorAll('#panel .tabs button')].find((b) => b.textContent === tab).click();
       await wait(150);
       check(`Study ${tab}`);
     }
+    document.querySelector('#btn-settings').click();
+    await wait(100);
+    check('Settings');
+    const guard = document.querySelector('.protections').textContent;
+    expect(guard).toContain('loaded and enforced');
+    expect(guard).toContain('itself only');
+    expect(guard).toContain('16 are signed');
+    key(document.body, 'Escape');
+    await wait();
+    const picture = [...document.querySelectorAll('#selection-bar button')].find((b) => b.textContent === 'Picture');
+    expect(picture).toBeTruthy();
+    picture.click();
+    await wait(60);
+    check('Picture');
+    expect(document.querySelector('.image-editor canvas')).not.toBeNull();
+    key(document.body, 'Escape');
+    await wait();
+    key(document.body, 'F11');
+    await wait();
+    expect(document.body.classList.contains('immersive')).toBe(true);
+    check('Immersive');
+    key(document.body, 'F11');
+    await wait();
+    expect(document.body.classList.contains('immersive')).toBe(false);
     expect(nameless).toEqual([]);
+  });
+
+  it('on a phone, hides the text behind the panel from a screen reader and gives the focus back', async () => {
+    if (!document.querySelector('#panel').hidden) document.querySelector('#panel [aria-label="Close panel"]').click();
+    phone.set(true);
+    document.querySelector('#btn-study').click();
+    await wait(100);
+    expect(document.querySelector('#reader').inert).toBe(true);
+    expect(document.querySelector('header.toolbar').inert).toBe(true);
+    const close = document.querySelector('#panel [aria-label="Close panel"]');
+    close.focus();
+    close.click();
+    await wait(50);
+    expect(document.querySelector('#reader').inert).toBe(false);
+    expect(document.querySelector('header.toolbar').inert).toBe(false);
+    expect(document.activeElement).toBe(document.querySelector('#btn-study'));
+    phone.set(false);
+    document.querySelector('#btn-study').click();
+    await wait(100);
+    expect(document.querySelector('#reader').inert).toBe(false);
+    document.querySelector('#panel [aria-label="Close panel"]').click();
+    await wait(50);
   });
 
   it('prints the chapter, the selection or the notes on fixed pages', async () => {
@@ -650,6 +723,67 @@ describe('the interface', () => {
     await wait();
     expect(app.ctx.user().saved_searches.map((x) => x.query)).toEqual(['(luce) AND (perche)']);
     expect(document.querySelector('.saved-searches').textContent).toContain('(luce) AND (perche)');
+  });
+
+  it('searches the commentaries, dictionaries and books, and the notes', async () => {
+    if (!document.querySelector('.search-input')) document.querySelector('#btn-search').click();
+    await wait();
+    const scope = document.querySelector('select[aria-label="Where to search"]');
+    const input = document.querySelector('.search-input');
+    scope.value = 'library';
+    input.value = 'aaron';
+    key(input, 'Enter');
+    await wait(60);
+    const groups = [...document.querySelectorAll('.result-group')];
+    expect(groups.map((g) => g.querySelector('h3').textContent)).toEqual(['Easton · 3', 'Catena · 1']);
+    expect(document.querySelector('.search-status').textContent).toBe('4 entries in 2 modules');
+    expect(groups[0].querySelector('mark')?.textContent.toLowerCase()).toBe('aaron');
+    groups[0].querySelector('.more').click();
+    await wait(30);
+    expect(backend.calls.filter((c) => c.command === 'library_search').pop().args).toMatchObject({ module: 'EAS', offset: 2 });
+    expect(groups[0].querySelectorAll('.result')).toHaveLength(3);
+    groups[0].querySelectorAll('.result')[2].click();
+    await wait(60);
+    expect(backend.calls.some((c) => c.command === 'entry' && c.args.id === 3)).toBe(true);
+    document.querySelector('#btn-search').click();
+    await wait();
+    if (!document.querySelector('.search-input')) document.querySelector('#btn-search').click();
+    await wait();
+    const notesScope = document.querySelector('select[aria-label="Where to search"]');
+    const box = document.querySelector('.search-input');
+    notesScope.value = 'notes';
+    app.ctx.user().notes.push({ id: 'z1', start: 'Ps.23.1', end: 'Ps.23.1', text: 'The Lord is my shepherd, perché nulla manca.', tags: ['psalms'], links: [], quote: '', module: '' });
+    box.value = 'perche';
+    key(box, 'Enter');
+    await wait(60);
+    expect(document.querySelector('.search-status').textContent).toBe('1 note');
+    box.value = '#psalms shepherd';
+    key(box, 'Enter');
+    await wait(60);
+    expect(document.querySelectorAll('.results .result')).toHaveLength(1);
+    app.ctx.user().notes.pop();
+  });
+
+  it('merges another device and puts back an earlier copy', async () => {
+    document.querySelector('#btn-settings').click();
+    await wait();
+    const button = (label) => [...document.querySelectorAll('.overlay button, [role=dialog] button')].find((b) => b.textContent === label);
+    backend.answers.push('/phone/GRT Bible.grt');
+    button('Merge…').click();
+    await wait(50);
+    expect(backend.calls.some((c) => c.command === 'user_merge' && c.args.path === '/phone/GRT Bible.grt')).toBe(true);
+    expect(document.querySelector('#toast').textContent).toBe('Merged: 1 added, 2 updated.');
+    button('Earlier copies…').click();
+    await wait(50);
+    const rows = document.querySelectorAll('.backups li');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain('3 notes, 1 highlight, 0 bookmarks');
+    rows[1].querySelector('button').click();
+    await wait(50);
+    expect(backend.calls.some((c) => c.command === 'user_restore' && c.args.name === 'user-2026-12-04T090000Z-00.grt')).toBe(true);
+    expect(document.querySelector('#toast').textContent).toBe('The copy was put back.');
+    document.querySelector('.overlay .primary, [role=dialog] .primary')?.click();
+    await wait();
   });
 
   it('keeps preferences between sessions', () => {

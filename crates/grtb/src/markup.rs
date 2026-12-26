@@ -580,15 +580,23 @@ fn plain(raw: &str) -> String {
 
 /// The words of the markup without any tags, for titles and plain previews.
 pub fn plain_text(markup: &str) -> String {
-    let mut out = String::new();
+    let mut raw = String::with_capacity(markup.len());
     for token in tokens(markup) {
         match token {
-            Token::Text(t) => out.push_str(&decode_entities(t)),
-            Token::Tag { raw_name: "p" | "h4" | "br", .. } => out.push(' '),
+            Token::Text(t) if t.contains('&') => raw.push_str(&decode_entities(t)),
+            Token::Text(t) => raw.push_str(t),
+            Token::Tag { raw_name: "p" | "h4" | "br", .. } => raw.push(' '),
             _ => {}
         }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut out = String::with_capacity(raw.len());
+    for word in raw.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
 }
 
 /// A word of a verse with what the source says about it.

@@ -1,12 +1,12 @@
 # What check-weight.sh allows, in bytes or milliseconds or kilobytes; 0.2 measured each a little under.
-binary              target/release/grt-bible                                                         9000000
+binary              target/release/grt-bible                                                         9200000
 appimage            target/release/bundle/appimage/*.AppImage                                      120000000
 deb                 target/release/bundle/deb/*.deb                                                  36000000
 rpm                 target/release/bundle/rpm/*.rpm                                                  36000000
 apk                 src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk             44000000
 pack                packs/TSK.grtb                                                                    9500000
-pack                packs/SBLGNT.grtb                                                                13000000
-pack                packs/OSHB.grtb                                                                  32000000
+pack                packs/SBLGNT.grtb                                                                13800000
+pack                packs/OSHB.grtb                                                                  34000000
 pack                packs/BDB.grtb                                                                    4000000
 pack                packs/STRONGG.grtb                                                                3000000
 pack                packs/STRONGH.grtb                                                                3000000
@@ -20,6 +20,15 @@ pack                packs/NAVE.grtb                                             
 pack                packs/SBLGNTAPP.grtb                                                              1200000
 pack                packs/EUSEBIUS.grtb                                                                300000
 pack                packs/ATLAS.grtb                                                                   900000
+pack                packs/PEOPLE.grtb                                                                 2500000
+pack                packs/SAINTS.grtb                                                                 1200000
+pack                packs/CATECHISM.grtb                                                              1400000
+pack                packs/ANF.grtb                                                                   34000000
+pack                packs/NPNF1.grtb                                                                 45000000
+pack                packs/NPNF2.grtb                                                                 42500000
 open_ms             modules and packs opened                                                             250
 read_ms             chapters, words, searches and lookups in each                                       1500
 peak_kb             memory of the reading above                                                        65536
+index_build_ms      word indexes of every commentary, dictionary and book, built once                   6000
+index_kb            those indexes on disk, in the cache; phrases need positions, so 104 MB      110000
+library_search_ms   one search through all of them                                                       300

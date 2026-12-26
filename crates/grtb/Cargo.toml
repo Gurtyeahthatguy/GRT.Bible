@@ -5,6 +5,7 @@ description = "Canon, versification and the .grtb module format for GRT Bible"
 authors.workspace = true
 license.workspace = true
 edition.workspace = true
+publish = false
 
 [dependencies]
 serde = { workspace = true }

@@ -8,7 +8,7 @@ written exactly as it appears in GRT Bible.
 
 ## 1. What a module is
 
-A module is one file that holds one book of material. GRT Bible reads five
+A module is one file that holds one book of material. GRT Bible reads nine
 kinds:
 
 | Kind | What it is | Where you see it |
@@ -17,7 +17,14 @@ kinds:
 | Commentary | notes on passages, written by an author | Library, **This passage**, under Commentary |
 | Cross-references | for each verse, other verses that speak of the same thing | Library, **This passage**, under Cross-references |
 | Dictionary or lexicon | entries by headword, such as Easton's Bible Dictionary or Strong's | Library, **Dictionary** |
-| Book | a work divided into parts and sections, such as Josephus | Library, **Books** |
+| Book | a work divided into parts and sections, such as Josephus | Library, **Books**, and **This passage**, under **In the books** |
+| Critical apparatus | where the editions of a text differ | Library, **This passage**, under **Variants** |
+| Harmony of the Gospels | the sections the Gospels share | Library, **This passage**, under **Parallels**, and **Synopsis** |
+| Atlas of places and events | places with their position and dated events | Library, **Map** and **Timeline** |
+| People of the Bible | people with their verses and families | Library, **People**, and **This passage**, under **People in this chapter** |
+
+The last four come only as `.grtb` files: there is no SWORD or USFM form of
+them.
 
 Modules come in three formats:
 
@@ -44,8 +51,8 @@ beside the program packages. Today that is:
 | File | Kind | Size | Licence |
 |---|---|---|---|
 | `TSK.grtb` | Cross-references: the Treasury of Scripture Knowledge, about 66,000 groups of references | 8 MB | Public domain |
-| `SBLGNT.grtb` | Bible: the SBL Greek New Testament, word by word | 11 MB | CC BY 4.0 and CC BY-SA 3.0 |
-| `OSHB.grtb` | Bible: the Hebrew Old Testament, word by word | 28 MB | Public domain, with CC BY 4.0 morphology |
+| `SBLGNT.grtb` | Bible: the SBL Greek New Testament, word by word, with its syntax | 13 MB | CC BY 4.0 and CC BY-SA 3.0 |
+| `OSHB.grtb` | Bible: the Hebrew Old Testament, word by word, with its syntax | 33 MB | Public domain, with CC BY 4.0 morphology and syntax |
 | `BDB.grtb` | Lexicon: Brown-Driver-Briggs, Hebrew | 3 MB | Public domain, CC BY 4.0 transcription |
 | `STRONGG.grtb` | Lexicon: Strong's Greek | 2 MB | Public domain |
 | `STRONGH.grtb` | Lexicon: Strong's Hebrew | 2 MB | Public domain |
@@ -59,6 +66,12 @@ beside the program packages. Today that is:
 | `SBLGNTAPP.grtb` | Apparatus: where the editions of the Greek New Testament differ | 1 MB | CC BY 4.0 |
 | `EUSEBIUS.grtb` | Harmony: the Eusebian canons of the four Gospels | 0.2 MB | Public domain |
 | `ATLAS.grtb` | Atlas: places with their position, dated events, a map of the lands of the Bible | 0.7 MB | CC BY-SA 4.0 |
+| `PEOPLE.grtb` | People: 3,067 people of the Bible with their verses and families | 2.3 MB | CC BY-SA 4.0 |
+| `CATECHISM.grtb` | Book: the Catechism of the Council of Trent | 1.3 MB | Public domain |
+| `SAINTS.grtb` | Book: a life of a saint for every day of the year | 1.1 MB | Public domain |
+| `ANF.grtb` | Book: the Ante-Nicene Fathers, complete but for volume 9 | 33 MB | Public domain |
+| `NPNF1.grtb` | Book: the Nicene and Post-Nicene Fathers, first series | 44 MB | Public domain |
+| `NPNF2.grtb` | Book: the Nicene and Post-Nicene Fathers, second series | 42 MB | Public domain |
 
 The release's `SHA256SUMS` file covers these too.
 
@@ -107,6 +120,36 @@ they quote; on any other verse the panel says so.
 4. The **Timeline** tab lists the dated events and marks those of the chapter
    you are reading.
 
+**For the Fathers, the Catechism and the saints**, install any of
+`ANF.grtb`, `NPNF1.grtb`, `NPNF2.grtb`, `CATECHISM.grtb` and `SAINTS.grtb`.
+Then open **Library**, tab **Books**, choose the book, and open a volume, a
+work and a chapter. A reference in the text opens the verse. The lives of the
+saints are under their month, one for each day; the saint of the day is also
+on the **Today** page of **Study**.
+
+The other way round, from a verse to the books: open **Library**, tab **This
+passage**. Under **In the books**, each book lists the sections that cite the
+verse, the Catechism's paragraphs among them. Click one to read it.
+
+**For the synopsis of the Gospels**, install `EUSEBIUS.grtb`. Open
+**Library**, tab **Synopsis**, and choose a Gospel and a chapter. Each section
+of the chapter is a row, with what the other Gospels tell of it beside it. In
+a narrow panel the Gospels sit one under the other; **Side by side** opens
+them in four columns over the whole window. Click a reference to read it.
+
+**For the people of the Bible**, install `PEOPLE.grtb`. Under **People in this
+chapter**, in **This passage**, are the people named in the chapter you are
+reading. The **People** tab finds anyone by name: type in **Find a person**.
+A person's page shows the parents, partner, brothers and sisters and children,
+the line of ancestors, what Easton's dictionary says when it has an entry, and
+every verse that names them.
+
+**For the syntax of the original languages**, `SBLGNT.grtb` and `OSHB.grtb`
+already carry it. With **Words** on, each word shows its role in the clause
+(subject, verb, object and the others, in colour); point at a word to see the
+verb it depends on. **Settings**, **Syntax under each word of the
+interlinear**, turns it off.
+
 **Signatures.** The packs published with GRT Bible are signed. **Installed**
 shows `Signed by GRT Project, key 4f4d 552e 5af3 eacd.` under each one, and
 **Check the signature** checks it again. A pack changed after it was signed
@@ -114,12 +157,13 @@ is refused at installation with `This pack was refused: the module was
 changed after it was signed.` A pack you converted yourself is not signed, and
 the library says so; it works the same.
 
-**About the licences.** Five of these packs carry Creative Commons licences.
+**About the licences.** Six of these packs carry Creative Commons licences.
 They let you use, copy and share the files freely, on one condition: the
 authors are named, as each module does in its licence line. `SBLGNT.grtb`
 must also be shared under the same licence as its parsing (CC BY-SA). Nothing
-changes for the program itself, which stays MIT. `ATLAS.grtb`, like
-`SBLGNT.grtb`, is shared under the same licence as its source (CC BY-SA).
+changes for the program itself, which stays MIT. `ATLAS.grtb` and
+`PEOPLE.grtb`, like `SBLGNT.grtb`, are shared under the same licence as their
+source (CC BY-SA).
 
 ---
 
@@ -227,8 +271,9 @@ dialog, and nowhere else. The AppImage and a local build have no such limit.
 ### 4.3 Check that it arrived
 
 1. Still in **Library**, tab **Installed**, the new module has a card under its
-   kind: **Commentaries**, **Cross-references**, **Dictionaries and lexicons**,
-   **Books** or **Bibles**.
+   kind: **Bibles**, **Commentaries**, **Cross-references**, **Dictionaries and
+   lexicons**, **Books**, **Critical apparatuses**, **Harmonies of the
+   Gospels**, **Atlases** or **People of the Bible**.
 2. The card says its licence, its source, and
    `Installed from FILE on DATE.` with the name of the file you chose.
 3. Then use it:
@@ -236,7 +281,12 @@ dialog, and nowhere else. The AppImage and a local build have no such limit.
      then click **References** in the bar that appears at the bottom. The tab
      **This passage** shows them;
    - a dictionary: tab **Dictionary**, type the first letters of a word;
-   - a book: tab **Books**, then click a part to open it.
+   - a book: tab **Books**, then click a part to open it;
+   - an apparatus or a harmony: select a verse of the New Testament, then
+     **This passage**, under **Variants** or **Parallels**; a harmony also
+     opens the **Synopsis** tab;
+   - an atlas: the tabs **Map** and **Timeline** appear;
+   - people: the tab **People** appears.
 
 Installed modules live in `~/.local/share/org.grt.bible/modules/`. You do not
 need to touch that folder; it is where to look if you want a backup.
@@ -314,7 +364,9 @@ or:
 ### 6.3 Check that it arrived
 
 As in section 4.3: the card appears in **Installed**, and the material appears
-in **This passage**, **Dictionary** or **Books**.
+in **This passage** or in its own tab: **Dictionary**, **Books**,
+**Synopsis**, **People**, **Map** or **Timeline**. On a phone the tabs that do
+not fit scroll sideways: swipe the row of tabs to reach them.
 
 On Android the installed modules live inside the application and are not
 visible from the file manager. Uninstalling GRT Bible deletes them; the files

@@ -18,7 +18,7 @@ A Bible reader for the 73-book Catholic canon that runs on your own computer.
   and every lemma can be studied and searched.
 - **Your data is one file.** Position, history, notes, highlights, bookmarks,
   reading plans, saved videos and video lists live in a single `.grt` file you
-  can copy anywhere.
+  can copy anywhere, and merge between a phone and a computer.
 
 Ready-made programs for Linux, Windows and Android are attached to each release.
 Building and installing: [INSTALL.md](INSTALL.md).
@@ -57,6 +57,9 @@ The Septuagint is Brenton's Greek rather than Swete's: no complete digital
 Swete is in the public domain. Martini comes from a digital edition whose RTF
 marks every verse; a short list of slips in it is corrected in
 [crates/grtb-convert/src/martini.rs](crates/grtb-convert/src/martini.rs).
+Martini's notes are left out: they survive only in scans of the 1833 to 1847
+editions, whose text misreads about one word in eight and most references. His
+summaries of each chapter are there, above the chapter.
 
 Books a translation lacks are listed, greyed out, not hidden.
 
@@ -67,8 +70,8 @@ Attached to each release as separate files, installed from the library:
 | File | Kind | Source | Licence |
 |---|---|---|---|
 | `TSK.grtb` | Cross-references: the Treasury of Scripture Knowledge, 66,726 groups | CrossWire SWORD module `TSK` 1.4 | Public domain |
-| `SBLGNT.grtb` | The SBL Greek New Testament, every word with lemma, gloss, morphology and Strong's number | `morphgnt/sblgnt` and `morphgnt/morphological-lexicon` | Text CC BY 4.0, Society of Biblical Literature and Logos Bible Software; parsing CC BY-SA 3.0, MorphGNT |
-| `OSHB.grtb` | The Westminster Leningrad Codex, every word with lemma, transliteration, gloss, morphology and Strong's number | `openscriptures/morphhb` | Text public domain; lemmas and morphology CC BY 4.0, Open Scriptures Hebrew Bible Project |
+| `SBLGNT.grtb` | The SBL Greek New Testament, every word with lemma, gloss, morphology, Strong's number and its role in the clause | `morphgnt/sblgnt` and `morphgnt/morphological-lexicon`; syntax from `Clear-Bible/macula-greek` | Text CC BY 4.0, Society of Biblical Literature and Logos Bible Software; parsing CC BY-SA 3.0, MorphGNT; syntax CC BY 4.0, MACULA Greek Linguistic Datasets, Biblica |
+| `OSHB.grtb` | The Westminster Leningrad Codex, every word with lemma, transliteration, gloss, morphology, Strong's number and its role in the clause | `openscriptures/morphhb`; syntax from `Clear-Bible/macula-hebrew` | Text public domain; lemmas and morphology CC BY 4.0, Open Scriptures Hebrew Bible Project; syntax CC BY 4.0, MACULA Hebrew Linguistic Datasets, Biblica |
 | `BDB.grtb` | Brown-Driver-Briggs, Hebrew and English lexicon, 11,845 entries | `openscriptures/HebrewLexicon` | Text public domain; transcription CC BY 4.0, Open Scriptures Hebrew Bible Project |
 | `STRONGG.grtb`, `STRONGH.grtb` | Strong's Greek and Hebrew dictionaries | CrossWire `StrongsGreek` 2.0, `StrongsHebrew` 1.2 | Public domain |
 | `ABBOTT.grtb` | Abbott-Smith, Manual Greek Lexicon of the New Testament | CrossWire `AbbottSmith` 4.1 | Public domain |
@@ -80,11 +83,15 @@ Attached to each release as separate files, installed from the library:
 | `SBLGNTAPP.grtb` | The apparatus of the SBLGNT: 6,934 places where Westcott-Hort, Tregelles, the NIV's Greek, Robinson-Pierpont or Nestle-Aland read otherwise | `LogosBible/SBLGNT`, `data/sblgntapp` | CC BY 4.0, Society of Biblical Literature and Logos Bible Software |
 | `EUSEBIUS.grtb` | The Eusebian canons: the sections of the Gospels and the ten tables of parallels | `adamb924/eusebian-canons`, from the tables of Kevin P. Edgecomb | Public domain |
 | `ATLAS.grtb` | 1,261 places with their position and verses, 490 dated events, and the outline of the lands from Spain to Persia | `robertrouse/theographic-bible-metadata`; outlines from Natural Earth | CC BY-SA 4.0, Theographic; outlines public domain |
+| `PEOPLE.grtb` | 3,067 people with their verses, parents, partners, children and siblings, and Easton's article where there is one | `robertrouse/theographic-bible-metadata` | CC BY-SA 4.0, Theographic; articles public domain |
+| `CATECHISM.grtb` | Book: the Catechism of the Council of Trent, Donovan's translation, with its references as links to the verses | archive.org `thecatechismofth00donouoft` | Public domain |
+| `SAINTS.grtb` | Book: Butler's Lives of the Saints abridged by Shea, 1894, one life for every day of the year | archive.org `livesofsaintswit00butl` | Public domain |
+| `ANF.grtb`, `NPNF1.grtb`, `NPNF2.grtb` | Books: the Ante-Nicene Fathers and both series of the Nicene and Post-Nicene Fathers, complete, with their notes | CCEL's edition of 2004, as tertullian.org mirrors it | Public domain |
 
 The program and the eight translations inside it are MIT and public domain.
-The packs are separate files; five of them carry Creative Commons licences,
-which ask that their authors be named, and `SBLGNT.grtb` and `ATLAS.grtb` are
-shared under the same licence as their sources. Each module states its licence, and the library
+The packs are separate files; six of them carry Creative Commons licences,
+which ask that their authors be named, and `SBLGNT.grtb`, `ATLAS.grtb` and
+`PEOPLE.grtb` are shared under the same licence as their sources. Each module states its licence, and the library
 shows it. The exact commits the packs were built from are listed in
 `scripts/convert-packs.sh`.
 
@@ -92,7 +99,15 @@ The Fathers come from a database that also holds recent translations under a
 claim of fair use. `FATHERS.grtb` keeps only the excerpts taken from the
 nineteenth-century Ante-Nicene and Nicene and Post-Nicene series, as published
 by New Advent and CCEL, and `CATENA.grtb` only Newman's Catena Aurea; the rest
-is left out.
+is left out. `ANF.grtb`, `NPNF1.grtb` and `NPNF2.grtb` hold the whole of the
+three series instead, every work cut into its chapters as the edition cuts it.
+Volume 9 of the Ante-Nicene Fathers, Origen's commentaries and the later
+finds, is not in the mirror and is missing.
+
+The Catechism and the lives of the saints come from scans read by OCR. The
+Catechism was rebuilt from the place of every word on the page, so the notes in
+the margin, the running heads and the footnotes are told apart from the text;
+misread words remain in both books.
 
 Every pack is signed with a key that stays on the machine that builds them.
 The library checks the signature when a pack is installed: a pack changed after
@@ -166,6 +181,10 @@ and `morph:"aorist imperative"` or `morph:qal,perfect` by form; `+` puts two
 conditions on one word, `lemma:ἀγαπάω+morph:imperative`. `AND`, `OR`, `NOT`,
 parentheses and `G25 NEAR/3 G2316` combine them. A search can run within the
 results of the last one, and kept searches are saved in your `.grt` file.
+**Commentaries, dictionaries and books** searches every installed pack of
+those kinds, titles first, with the words around each match; **My notes**
+searches your notes, their tags and the places they belong to. The word index of
+a pack is built the first time it is searched and kept in the program's cache.
 
 **Words** appears in the toolbar for a module with tagged words: SBLGNT, OSHB,
 or a SWORD Bible with Strong's numbers such as the KJV. It shows the chapter
@@ -318,7 +337,12 @@ tool for whoever keeps the catalog and is not part of the program; so is
 | The translations that come with it | inside the package | inside the package | unpacked out of the package at the first start |
 
 Export in Settings writes that same file wherever you choose, and importing one
-replaces what is there. Building the program from source, and what the `.grtb`
+replaces what is there. **Merge…** reads another copy, from your phone for
+instance, and joins the two item by item: of each note, highlight, bookmark,
+list, kept search and reading plan the later change wins, and what was deleted
+on one side stays deleted. Once a day, and before every import, merge or
+restore, a copy of the file goes to `backups/` beside it; the last ten are
+kept, and **Earlier copies…** puts one back. Building the program from source, and what the `.grtb`
 files are made from, are in [INSTALL.md](INSTALL.md).
 
 ## Checking the claims
@@ -349,6 +373,33 @@ checks the binary, the packages built here and each study pack against
 and reads from each, and checks the time and memory that took.
 
 ```bash
+cargo deny check
+cargo audit
+npm audit
+```
+
+check every Rust and npm dependency for known vulnerabilities, licences and
+sources; [deny.toml](deny.toml) names the few advisories that pass and why, all
+of them crates Tauri's GTK 3 and D-Bus stack brings in. CI runs them on every
+push, every Monday, and before every release.
+
+```bash
+./scripts/check-reproducible.sh
+```
+
+builds the release binary twice, in two target folders, and fails if the two
+differ by a byte.
+
+Each release carries a CycloneDX SBOM per system, written by
+[scripts/sbom.py](scripts/sbom.py): every crate with its licence and checksum,
+every module with its hash. `SHA256SUMS.sig` is signed with the pack key on the
+maintainer's machine and checks against [release-key.pem](release-key.pem):
+
+```bash
+openssl pkeyutl -verify -pubin -inkey release-key.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+```
+
+```bash
 python3 -I scripts/check-lectionary.py <folder of pages>
 ```
 
@@ -364,8 +415,9 @@ npm test
 ./scripts/preview.sh
 ```
 
-222 tests cover the reference parser, the versification tables, the module and
-user file formats, the SWORD readers for every kind of module, the morphology
+268 tests cover the reference parser, the versification tables, the module and
+user file formats, a user file written by every earlier version, the merging of
+two copies, the SWORD readers for every kind of module, the morphology
 codes and the search grammar, archives and markup built to break the importer,
 and the interface running against a stubbed backend. One of them counts forms
 straight from the MorphGNT files and checks that a morphological search over
@@ -385,7 +437,11 @@ without building.
 - A highlight and a bookmark belong to a verse. A note can belong to words
   inside one verse; in another translation, where other words are used, it
   stays on the verse.
-- Search covers the translations, not commentaries, dictionaries or books.
+- The first search through the commentaries, dictionaries and books builds
+  their word index, once. With every pack installed that takes under 3 seconds
+  on the computer it was measured on, and the indexes take about 100 MB of
+  cache, most of it for the packs of the Fathers; they keep word positions, so
+  that a phrase in quotes can be found.
 - The apparatus is that of the SBLGNT: it sets editions side by side, not
   manuscripts. Tischendorf's apparatus, which names the manuscripts, has no
   free digital edition.
@@ -417,6 +473,11 @@ without building.
 - Only the Mass is covered. The psalms of the Liturgy of the Hours are not:
   no free source lists the four-week psalter.
 
+## People
+
+- Max Hughes ([MaxHughesAnCap](https://github.com/MaxHughesAnCap)), creative collaborator.
+- [sofialas](https://github.com/sofialas), design.
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE). The texts are in the public domain. The
@@ -425,4 +486,6 @@ chapter and verse counts the SWORD importer needs were read from CrossWire's
 canon tables. The study packs' licences are listed under Study packs. The
 calendar and lectionary data in `crates/grtb/data/liturgy.json` come from the
 Liturgical Calendar API, Apache-2.0, and from Lectio, MIT; their notices are in
-[crates/grtb/data/LITURGY-NOTICE.txt](crates/grtb/data/LITURGY-NOTICE.txt).
+[crates/grtb/data/LITURGY-NOTICE.txt](crates/grtb/data/LITURGY-NOTICE.txt). The font for dyslexic
+readers, Atkinson Hyperlegible, is the Braille Institute's, under the SIL Open
+Font License: [src/fonts/OFL.txt](src/fonts/OFL.txt).

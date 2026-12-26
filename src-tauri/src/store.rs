@@ -6,8 +6,40 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use grtb::userdata::UserData;
+use serde::Serialize;
 
 use crate::library::Origin;
+
+/// How many copies of the reader's file are kept.
+pub const BACKUPS_KEPT: usize = 10;
+
+/// Milliseconds since 1970, the clock of every date in the reader's file.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// A UTC time as `2026-12-05T145200Z`, which sorts like the time itself.
+fn stamp_of(ms: u64) -> String {
+    let secs = (ms / 1000) as i64;
+    let (y, m, d) = grtb::liturgy::civil_from_days(secs.div_euclid(86_400));
+    let t = secs.rem_euclid(86_400);
+    format!("{y:04}-{m:02}-{d:02}T{:02}{:02}{:02}Z", t / 3600, t / 60 % 60, t % 60)
+}
+
+/// One of the kept copies, as the settings list them.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Backup {
+    pub name: String,
+    /// The UTC time of the copy, as in its name.
+    pub taken: String,
+    pub notes: usize,
+    pub highlights: usize,
+    pub bookmarks: usize,
+}
+
+fn is_backup_name(name: &str) -> bool {
+    name.starts_with("user-") && name.ends_with(".grt") && name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+}
 
 pub struct Store {
     pub user_file: PathBuf,
@@ -62,8 +94,71 @@ impl Store {
         }
     }
 
+    /// Saves the reader's data, first keeping a copy of the file if none was taken today.
     pub fn save_user(&self, data: &UserData) -> Result<(), String> {
+        let today = stamp_of(now_ms())[..10].to_string();
+        if !self.backup_names().last().is_some_and(|n| n[5..15] == today) {
+            self.backup()?;
+        }
         atomic_write(&self.user_file, &data.to_archive()?)
+    }
+
+    fn backups_dir(&self) -> PathBuf {
+        self.user_file.with_file_name("backups")
+    }
+
+    /// The kept copies, oldest first.
+    fn backup_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(self.backups_dir())
+            .map(|dir| dir.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| is_backup_name(n)).collect())
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    /// Copies the reader's file aside and keeps only the latest copies.
+    pub fn backup(&self) -> Result<(), String> {
+        let Ok(bytes) = fs::read(&self.user_file) else { return Ok(()) };
+        let dir = self.backups_dir();
+        let stamp = stamp_of(now_ms());
+        let target = (0..100)
+            .map(|n| dir.join(format!("user-{stamp}-{n:02}.grt")))
+            .find(|p| !p.exists())
+            .ok_or("Too many copies in the same second")?;
+        atomic_write(&target, &bytes)?;
+        let names = self.backup_names();
+        for old in names.iter().take(names.len().saturating_sub(BACKUPS_KEPT)) {
+            let _ = fs::remove_file(dir.join(old));
+        }
+        Ok(())
+    }
+
+    /// The kept copies, newest first, with what each holds.
+    pub fn backups(&self) -> Vec<Backup> {
+        let dir = self.backups_dir();
+        self.backup_names()
+            .into_iter()
+            .rev()
+            .map(|name| {
+                let data = fs::read(dir.join(&name)).ok().and_then(|b| UserData::from_archive(&b).ok()).unwrap_or_default();
+                Backup {
+                    taken: name[5..22].to_string(),
+                    notes: data.notes.len(),
+                    highlights: data.highlights.len(),
+                    bookmarks: data.bookmarks.len(),
+                    name,
+                }
+            })
+            .collect()
+    }
+
+    /// Reads a kept copy by name; only names the list gave are accepted.
+    pub fn read_backup(&self, name: &str) -> Result<UserData, String> {
+        if !is_backup_name(name) || !self.backup_names().iter().any(|n| n == name) {
+            return Err("There is no such copy".into());
+        }
+        let bytes = fs::read(self.backups_dir().join(name)).map_err(|e| format!("Cannot read the copy: {e}"))?;
+        UserData::from_archive(&bytes)
     }
 
     pub fn load_origins(&self) -> BTreeMap<String, Origin> {
@@ -123,6 +218,38 @@ mod tests {
         s.load_user();
         assert_eq!(fs::read(dir.path().join("user.grt.unreadable")).unwrap(), b"not a zip");
         assert_eq!(fs::read(dir.path().join("user.grt.unreadable.1")).unwrap(), b"broken again");
+    }
+
+    #[test]
+    fn copies_are_kept_daily_and_only_the_latest_ten() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        let mut data = UserData::default();
+        s.save_user(&data).unwrap();
+        // The first save has no file to copy yet.
+        assert!(s.backups().is_empty());
+        data.saved_videos.push("one".into());
+        s.save_user(&data).unwrap();
+        assert_eq!(s.backups().len(), 1);
+        // Later saves the same day add no copy.
+        data.saved_videos.push("two".into());
+        s.save_user(&data).unwrap();
+        assert_eq!(s.backups().len(), 1);
+        for _ in 0..12 {
+            s.backup().unwrap();
+        }
+        let kept = s.backups();
+        assert_eq!(kept.len(), BACKUPS_KEPT);
+        assert!(kept[0].name > kept[9].name);
+        assert_eq!(s.read_backup(&kept[0].name).unwrap().saved_videos, ["one", "two"]);
+        assert!(s.read_backup("../user.grt").is_err());
+        assert!(s.read_backup("user-1999-01-01T000000Z.grt").is_err());
+    }
+
+    #[test]
+    fn times_read_as_utc() {
+        assert_eq!(stamp_of(0), "1970-01-01T000000Z");
+        assert_eq!(stamp_of(1_764_945_120_000), "2025-12-05T143200Z");
     }
 
     #[test]

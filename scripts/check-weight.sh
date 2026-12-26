@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the program, its packages and the study packs against scripts/weight-budget.txt.
-# Packages not built here are skipped, and say so.
+# Packages not built here are skipped, and say so; of several builds, the newest is weighed.
 #
 #   ./scripts/check-weight.sh
 set -uo pipefail
@@ -22,9 +22,9 @@ over() {
 echo "[1/2] Files"
 while read -r kind pattern limit; do
   [[ -z "$kind" || "$kind" == \#* ]] && continue
-  [[ "$kind" == open_ms || "$kind" == read_ms || "$kind" == peak_kb ]] && continue
+  [[ "$kind" == *_ms || "$kind" == *_kb ]] && continue
   # shellcheck disable=SC2086
-  file=$(ls -1 $pattern 2>/dev/null | head -1)
+  file=$(ls -1t $pattern 2>/dev/null | head -1)
   if [[ -z "$file" ]]; then
     printf '  --    %-44s not built here\n' "$pattern"
     continue
@@ -38,7 +38,7 @@ target/release/grtb-convert measure modules --packs packs >/dev/null
 while read -r key value; do
   limit=$(awk -v k="$key" '$1 == k {print $NF}' scripts/weight-budget.txt)
   [[ -n "$limit" ]] && over "$key" "$value" "$limit" "${key##*_}"
-done < <(target/release/grtb-convert measure modules --packs packs | grep -E '^(open_ms|read_ms|peak_kb) ')
+done < <(target/release/grtb-convert measure modules --packs packs | grep -E '^[a-z_]+_(ms|kb) ')
 
 [[ $FAILED -eq 0 ]] && echo "Within budget." || echo "Over budget."
 exit $FAILED

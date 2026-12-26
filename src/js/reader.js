@@ -2,7 +2,8 @@
 
 import { h, withBreaks } from './dom.js';
 import { changedWords, markChanged, wordsOf } from './diff.js';
-import { markPhrase } from './phrase.js';
+import { markPhrase, markRanges } from './phrase.js';
+import { colourWords, filterFor, redRanges } from './filters.js';
 import { isGreek, isHebrew, shaper, shortParsing, transliterateGreek } from './original.js';
 import { compareOsis } from './reference.js';
 
@@ -29,7 +30,7 @@ export function annotationsFor(verses, user) {
   return out;
 }
 
-function verseNode(v, settings, marks, noteNumbers, anchors, shape = (t) => t) {
+function verseNode(v, settings, marks, noteNumbers, anchors, shape = (t) => t, words = null) {
   const mark = marks.get(v.verse) || { color: null, notes: [], bookmark: null };
   const cls = ['verse'];
   if (mark.color) cls.push(`hl-${mark.color}`);
@@ -39,6 +40,11 @@ function verseNode(v, settings, marks, noteNumbers, anchors, shape = (t) => t) {
     settings.verseNumbers ? h('sup', { class: 'vn' }, String(v.verse)) : null,
     h('span', { class: 'vt' }, withBreaks(shape(v.text))),
   );
+  const vt = node.querySelector('.vt');
+  const shaped = shape(v.text);
+  // Ranges count characters of the text as stored, so they hold only where shaping left its length alone.
+  if (settings.redLetters !== false && v.red?.length && shaped.length === v.text.length) markRanges(vt, redRanges(v.text, v.red), 'red-letter');
+  if (words) colourWords(vt, words, settings);
   for (const n of noteNumbers.get(v.verse) || []) {
     node.append(h('a', { class: 'fn-ref', href: `#fn${n}`, id: `fnref${n}`, role: 'doc-noteref', 'aria-label': `Note ${n}` }, String(n)));
   }
@@ -66,7 +72,7 @@ function titleNode(t) {
 }
 
 /** The chapter article, with the reader's annotations marked. */
-export function renderChapter({ data, module, bookName, settings, user, videos = [], anchors = new Map() }) {
+export function renderChapter({ data, module, bookName, settings, user, videos = [], anchors = new Map(), words = null, summary = null }) {
   const lang = module.language;
   const article = h('article', { class: `chapter layout-${settings.layout}`, lang, dir: module.direction || 'ltr' });
   const header = h('header', { class: 'chapter-head' }, h('h1', {}, `${bookName} ${data.chapter}`));
@@ -77,6 +83,11 @@ export function renderChapter({ data, module, bookName, settings, user, videos =
     );
   }
   article.append(header);
+  if (summary && settings.titles) {
+    article.append(h('aside', { class: 'borrowed-summary', 'aria-label': `Summary of the chapter, from ${summary.module}` },
+      h('p', { class: 'summary', lang: summary.language }, summary.text),
+      h('p', { class: 'fine', lang: 'en' }, `${summary.module}, ${summary.label}`)));
+  }
 
   const marks = annotationsFor(data.verses, user);
   const shape = shaper(lang, settings.original);
@@ -96,12 +107,18 @@ export function renderChapter({ data, module, bookName, settings, user, videos =
     });
   }
 
+  const wordsByVerse = new Map();
+  for (const w of words || []) {
+    const list = wordsByVerse.get(w.verse) || [];
+    list.push(w);
+    wordsByVerse.set(w.verse, list);
+  }
   let paragraph = null;
   for (const v of data.verses) {
     const before = titles.get(v.verse) || [];
     if (before.length) paragraph = null;
     for (const t of before) article.append(titleNode(t));
-    const node = verseNode(v, settings, marks, noteNumbers, anchors, shape);
+    const node = verseNode(v, settings, marks, noteNumbers, anchors, shape, wordsByVerse.get(v.verse));
     if (settings.layout === 'verses') {
       article.append(h('p', { class: 'line' }, node));
       continue;
@@ -186,23 +203,54 @@ export function renderParallel({ data, modules, bookNames, settings }) {
   return h('div', { class: 'parallel-wrap' }, h('h1', { class: 'sr-only' }, `${bookNames[0]} ${data.primary.chapter}`), table);
 }
 
+/** The roles of MACULA's syntax trees, short and in full. */
+export const ROLES = {
+  s: ['S', 'Subject'], v: ['V', 'Verb'], vc: ['V', 'Verb "to be"'], aux: ['Aux', 'Auxiliary'], o: ['O', 'Object'], o2: ['O2', 'Second object'],
+  io: ['IO', 'Indirect object'], p: ['P', 'Predicate'], adv: ['Adv', 'Adverbial'],
+};
+
 /** One word of the interlinear: the word, then what is known of it, each on its own line. */
-function wordCell(w, language, shape, hebrew) {
+function wordCell(w, language, shape, hebrew, settings) {
+  const role = ROLES[w.role];
+  const filter = filterFor(w, settings);
   const greek = isGreek(language);
   const xlit = greek ? transliterateGreek(w.text) : w.xlit;
   const lemmaLanguage = w.original ? (w.strong.startsWith('H') ? 'hbo' : 'grc') : language;
   return h('button', {
     type: 'button',
-    class: `iword${w.strong || w.lemma ? '' : ' plain'}`,
-    dataset: { position: w.position, strong: w.strong, lemma: w.lemma, gloss: w.gloss || '', parsing: w.parsing || '' },
-    title: [w.lemma, w.strong, w.parsing].filter(Boolean).join(' · '),
+    class: `iword${w.strong || w.lemma ? '' : ' plain'}${filter ? ` filter filter-${filter.color}` : ''}`,
+    dataset: { position: w.position, head: w.head || 0, strong: w.strong, lemma: w.lemma, gloss: w.gloss || '', parsing: w.parsing || '' },
+    title: [w.lemma, w.strong, w.parsing, role?.[1]].filter(Boolean).join(' · '),
   },
   h('span', { class: 'w-text' }, shape(w.text)),
   w.lemma ? h('span', { class: 'w-lemma', lang: lemmaLanguage, dir: isHebrew(lemmaLanguage) ? 'rtl' : 'ltr' }, shaper(lemmaLanguage, {})(w.lemma)) : h('span', { class: 'w-lemma' }, '\u00a0'),
   h('span', { class: 'w-xlit', lang: 'und-Latn', dir: 'ltr' }, xlit || '\u00a0'),
   h('span', { class: 'w-gloss', dir: 'ltr' }, w.gloss || '\u00a0'),
   h('span', { class: 'w-morph', dir: 'ltr' }, shortParsing(w.features, hebrew) || '\u00a0'),
-  h('span', { class: 'w-strong', dir: 'ltr' }, w.strong || '\u00a0'));
+  h('span', { class: 'w-strong', dir: 'ltr' }, w.strong || '\u00a0'),
+  role ? h('span', { class: `w-role role-${w.role}`, dir: 'ltr' }, role[0]) : null);
+}
+
+/** While a word has the pointer or the focus, the verb it hangs on and the words that hang on it are marked. */
+function linkSyntax(article) {
+  const unmark = () => article.querySelectorAll('.iword.governs, .iword.depends').forEach((n) => n.classList.remove('governs', 'depends'));
+  const mark = (event) => {
+    const word = event.target.closest?.('.iword');
+    unmark();
+    if (!word) return;
+    const verse = word.closest('.iverse');
+    if (!verse) return;
+    const { position, head } = word.dataset;
+    for (const other of verse.querySelectorAll('.iword')) {
+      if (other === word) continue;
+      if (head !== '0' && other.dataset.position === head) other.classList.add('governs');
+      else if (other.dataset.head === position) other.classList.add('depends');
+    }
+  };
+  article.addEventListener('mouseover', mark);
+  article.addEventListener('focusin', mark);
+  article.addEventListener('mouseleave', unmark);
+  article.addEventListener('focusout', unmark);
 }
 
 /** The chapter word by word: the original with lemma, transliteration, gloss, morphology and Strong's
@@ -219,11 +267,19 @@ export function renderInterlinear({ data, words, module, bookName, settings }) {
     list.push(w);
     byVerse.set(w.verse, list);
   }
+  if (settings.syntax !== false && words.some((w) => ROLES[w.role])) {
+    article.append(h('p', { class: 'syntax-legend fine', dir: 'ltr', lang: 'en' }, 'Syntax: ',
+      ['s', 'v', 'o', 'io', 'p', 'adv'].map((r) => [h('span', { class: `w-role role-${r}` }, ROLES[r][0]), ` ${ROLES[r][1].toLowerCase()}  `]),
+      '· point at a word to see the verb it belongs to and the words that belong to it. Trees: MACULA, CC BY 4.0.'));
+    linkSyntax(article);
+  } else {
+    article.classList.add('no-syntax');
+  }
   for (const v of data.verses) {
     const list = byVerse.get(v.verse);
     const row = h('div', { class: 'iverse verse', id: `v${v.verse}`, dataset: { verse: v.verse, canon: v.canon } },
       h('sup', { class: 'vn' }, String(v.verse)));
-    if (list?.length) row.append(...list.map((w) => wordCell(w, lang, shape, hebrew)));
+    if (list?.length) row.append(...list.map((w) => wordCell(w, lang, shape, hebrew, settings)));
     else row.append(h('span', { class: 'vt' }, withBreaks(shape(v.text))));
     article.append(row);
   }

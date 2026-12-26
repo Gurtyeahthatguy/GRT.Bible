@@ -9,6 +9,8 @@ pub mod markup;
 pub mod module;
 pub mod morph;
 pub mod passage;
+pub mod index;
+pub mod merge;
 pub mod plans;
 pub mod signing;
 pub mod query;

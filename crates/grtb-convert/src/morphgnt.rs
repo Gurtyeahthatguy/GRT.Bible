@@ -76,6 +76,7 @@ pub fn parse(dir: &Path, lexemes: &HashMap<String, (String, String)>) -> Result<
                 xlit: String::new(),
                 morph: format!("mgnt:{}{}", f[1], f[2]),
                 main: 0,
+                ..Default::default()
             });
             match body.verses.last_mut() {
                 Some(v) if (v.chapter, v.verse) == (chapter, verse) => {

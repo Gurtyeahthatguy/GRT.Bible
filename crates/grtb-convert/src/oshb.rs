@@ -146,6 +146,7 @@ fn parse_book(xml: &str, index: &HashMap<String, (String, String, String)>) -> R
                     xlit,
                     morph: attr(attrs, "morph").map(|m| format!("oshb:{m}")).unwrap_or_default(),
                     main,
+                    ..Default::default()
                 });
             }
             Token::Tag { raw_name: "w", closing: true, .. } => {

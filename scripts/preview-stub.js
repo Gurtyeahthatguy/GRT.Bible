@@ -232,6 +232,62 @@
       const e = p.entries.find((x) => x.id === id);
       return e ? entryRow(p, e) : null;
     },
+    books_citing: ({ at }) => {
+      const v = pack(at);
+      const low = Math.floor(v / 1_000_000) * 1_000_000;
+      return packs.filter((p) => p.meta.kind === 'book').map((p) => {
+        const ids = [...new Set(p.spans.filter((x) => x.first >= low && x.first <= v && x.last >= v).map((x) => x.entry))].sort((a, b) => a - b);
+        const items = ids.slice(0, 20).map((id) => {
+          const e = p.entries.find((x) => x.id === id);
+          const path = [];
+          for (let up = e.parent; up != null;) {
+            const parent = p.entries.find((x) => x.id === up);
+            if (!parent) break;
+            path.unshift(parent.title);
+            up = parent.parent;
+          }
+          return { id, key: e.key, title: e.title, path };
+        });
+        return { module: p.meta.abbreviation, title: p.meta.title, total: ids.length, items };
+      }).filter((x) => x.total);
+    },
+    synopsis: ({ first, last }) => {
+      const [a, b] = [pack(first), pack(last)];
+      const low = Math.floor(a / 1_000_000) * 1_000_000;
+      return packs.filter((p) => p.meta.kind === 'harmony').map((p) => {
+        const start = new Map();
+        for (const x of p.spans) if (x.first >= low && x.first <= b && x.last >= a) start.set(x.entry, Math.min(start.get(x.entry) ?? Infinity, x.first));
+        const items = [...start].sort((x, y) => x[1] - y[1] || x[0] - y[0]).map(([id]) => {
+          const e = p.entries.find((x) => x.id === id);
+          return { ...e, spans: p.spans.filter((x) => x.entry === id).map((x) => range(x.first, x.last)) };
+        });
+        return { module: p.meta.abbreviation, title: p.meta.title, legend: '', items };
+      }).filter((x) => x.items.length);
+    },
+    protections: () => ({ platform: 'linux', confinement: 'unconfined', internet_sockets: 0, local_sockets: 0, unreadable: 0, connect_src: "'self' ipc: http://ipc.localhost", bundled: 8, signed: 16, unsigned: 0, unknown_key: 0, data_dir: '~/.local/share/org.grt.bible' }),
+    book_words: ({ module, book }) => {
+      const m = data.find((x) => x.meta.abbreviation === module);
+      const count = m?.books.find((b) => b.osis === book)?.chapters || 0;
+      return Array.from({ length: count }, (_, i) => (m.chapters[`${book}.${i + 1}`]?.verses || []).reduce((n, v) => n + v.text.split(/\s+/).length, 0) || 600);
+    },
+    people_in: ({ first, last }) => {
+      const p = packs.find((x) => x.meta.kind === 'people');
+      if (!p) return [];
+      const [a, b] = [pack(first), pack(last)];
+      const count = new Map();
+      for (const x of p.spans) if (x.first >= a && x.first <= b) count.set(x.entry, (count.get(x.entry) || 0) + 1);
+      return [...count].sort((x, y) => y[1] - x[1]).map(([id, n]) => ({ id, title: p.entries.find((e) => e.id === id).title, gender: '', born: null, died: null, count: n }));
+    },
+    people_search: ({ text }) => {
+      const p = packs.find((x) => x.meta.kind === 'people');
+      return (p?.entries || []).filter((e) => e.title.toLowerCase().startsWith(text.toLowerCase())).slice(0, 60)
+        .map((e) => ({ id: e.id, title: e.title, gender: '', born: null, died: null, count: p.spans.filter((x) => x.entry === e.id).length }));
+    },
+    person: ({ id }) => {
+      const p = packs.find((x) => x.meta.kind === 'people');
+      const e = p?.entries.find((x) => x.id === id);
+      return e ? { person: { id, title: e.title, gender: '', born: null, died: null, count: p.spans.filter((x) => x.entry === id).length }, family: [] } : null;
+    },
     entry_by_key: ({ module, key }) => {
       const p = packOf.get(module);
       const e = p.entries.find((x) => x.key.toLowerCase() === key.toLowerCase());

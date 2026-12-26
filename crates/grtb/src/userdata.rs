@@ -10,7 +10,7 @@ pub const FORMAT_VERSION: u32 = 1;
 pub const SCHEME: &str = "hebrew";
 const HISTORY_LIMIT: usize = 100;
 
-const PARTS: [&str; 7] = [
+const PARTS: [&str; 11] = [
     "content/reading.json",
     "content/notes.json",
     "content/highlights.json",
@@ -18,7 +18,15 @@ const PARTS: [&str; 7] = [
     "content/videos.json",
     "content/searches.json",
     "content/plans.json",
+    "content/removed.json",
+    "content/journal.json",
+    "content/cards.json",
+    "content/days.json",
 ];
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Position {
@@ -55,6 +63,9 @@ pub struct Note {
     /// Other notes this one points to, by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<String>,
+    /// When the item last changed, in milliseconds since 1970; 0 in files from before 1.0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub modified: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +73,12 @@ pub struct Highlight {
     pub start: Ref,
     pub end: Ref,
     pub color: String,
+    /// A name the reader gives the highlight, to filter by.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
+    /// When the item last changed, in milliseconds since 1970; 0 in files from before 1.0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub modified: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +88,12 @@ pub struct Bookmark {
     pub reference: Ref,
     #[serde(default)]
     pub label: String,
+    /// The folder the bookmark is kept in, empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
+    /// When the item last changed, in milliseconds since 1970; 0 in files from before 1.0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub modified: u64,
 }
 
 /// A named list of videos the reader keeps.
@@ -80,6 +103,9 @@ pub struct VideoList {
     pub name: String,
     #[serde(default)]
     pub videos: Vec<String>,
+    /// When the item last changed, in milliseconds since 1970; 0 in files from before 1.0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub modified: u64,
 }
 
 /// A video the reader tied to a passage.
@@ -89,6 +115,9 @@ pub struct VideoAnchor {
     pub video: String,
     pub start: Ref,
     pub end: Ref,
+    /// When the item last changed, in milliseconds since 1970; 0 in files from before 1.0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub modified: u64,
 }
 
 /// A search the reader kept, to run again.
@@ -98,6 +127,9 @@ pub struct SavedSearch {
     pub query: String,
     #[serde(default)]
     pub label: String,
+    /// When the item last changed, in milliseconds since 1970; 0 in files from before 1.0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub modified: u64,
 }
 
 /// A reading plan the reader follows: when it started and which days are read.
@@ -108,6 +140,75 @@ pub struct PlanProgress {
     pub start: String,
     #[serde(default)]
     pub done: Vec<u32>,
+    /// When the item last changed, in milliseconds since 1970; 0 in files from before 1.0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub modified: u64,
+}
+
+/// A lectio divina on a passage: what the reader wrote at each step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalEntry {
+    pub id: String,
+    /// The day, `YYYY-MM-DD`.
+    pub date: String,
+    pub start: Ref,
+    pub end: Ref,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub meditation: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prayer: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub contemplation: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub action: String,
+    /// When the item last changed, in milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub modified: u64,
+}
+
+/// Something to remember, with its place in spaced repetition: a passage learnt by heart, or a note or highlight reviewed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Card {
+    pub id: String,
+    /// `verse`, `note` or `highlight`.
+    pub kind: String,
+    /// `John.3.16-John.3.17` for a passage, the id of a note, or the key of a highlight.
+    pub target: String,
+    /// The next day it is due, `YYYY-MM-DD`.
+    pub due: String,
+    /// Days until then.
+    #[serde(default)]
+    pub interval: u32,
+    /// How fast the interval grows, in thousandths.
+    #[serde(default)]
+    pub ease: u32,
+    /// Answers in a row that were right.
+    #[serde(default)]
+    pub reps: u32,
+    /// When the item last changed, in milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub modified: u64,
+}
+
+/// The chapters read on one day, for the reader's statistics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DayLog {
+    /// `YYYY-MM-DD`.
+    pub day: String,
+    /// Chapters as `John.3`, in the order first read.
+    #[serde(default)]
+    pub chapters: Vec<String>,
+    /// When the item last changed, in milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub modified: u64,
+}
+
+/// Something the reader deleted, kept so that merging another copy does not bring it back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Removed {
+    pub kind: String,
+    pub key: String,
+    pub at: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -125,6 +226,14 @@ pub struct UserData {
     pub saved_searches: Vec<SavedSearch>,
     #[serde(default)]
     pub plans: Vec<PlanProgress>,
+    #[serde(default)]
+    pub removed: Vec<Removed>,
+    #[serde(default)]
+    pub journal: Vec<JournalEntry>,
+    #[serde(default)]
+    pub cards: Vec<Card>,
+    #[serde(default)]
+    pub days: Vec<DayLog>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -158,6 +267,26 @@ struct SearchesBody {
 #[derive(Serialize, Deserialize)]
 struct PlansBody {
     plans: Vec<PlanProgress>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RemovedBody {
+    removed: Vec<Removed>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct JournalBody {
+    journal: Vec<JournalEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CardsBody {
+    cards: Vec<Card>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DaysBody {
+    days: Vec<DayLog>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -206,6 +335,10 @@ impl UserData {
             ),
             Entry::new(PARTS[5], json(SearchesBody { searches: self.saved_searches.clone() })?),
             Entry::new(PARTS[6], json(PlansBody { plans: self.plans.clone() })?),
+            Entry::new(PARTS[7], json(RemovedBody { removed: self.removed.clone() })?),
+            Entry::new(PARTS[8], json(JournalBody { journal: self.journal.clone() })?),
+            Entry::new(PARTS[9], json(CardsBody { cards: self.cards.clone() })?),
+            Entry::new(PARTS[10], json(DaysBody { days: self.days.clone() })?),
         ];
         write_archive(entries).map_err(|e| e.to_string())
     }
@@ -246,6 +379,10 @@ impl UserData {
             video_anchors,
             saved_searches: part::<SearchesBody>(find(PARTS[5]))?.map(|b| b.searches).unwrap_or_default(),
             plans: part::<PlansBody>(find(PARTS[6]))?.map(|b| b.plans).unwrap_or_default(),
+            removed: part::<RemovedBody>(find(PARTS[7]))?.map(|b| b.removed).unwrap_or_default(),
+            journal: part::<JournalBody>(find(PARTS[8]))?.map(|b| b.journal).unwrap_or_default(),
+            cards: part::<CardsBody>(find(PARTS[9]))?.map(|b| b.cards).unwrap_or_default(),
+            days: part::<DaysBody>(find(PARTS[10]))?.map(|b| b.days).unwrap_or_default(),
         })
     }
 }
@@ -266,6 +403,7 @@ mod tests {
             quote: String::new(),
             module: String::new(),
             links: Vec::new(),
+            modified: 0,
         });
         data.notes.push(Note {
             id: "n2".into(),
@@ -276,23 +414,41 @@ mod tests {
             quote: "In principio erat Verbum".into(),
             module: "VUL".into(),
             links: vec!["n1".into()],
+            modified: 1_764_000_000_000,
         });
-        data.plans.push(PlanProgress { plan: "gospels-40".into(), start: "2026-11-06".into(), done: vec![1, 2, 4] });
+        data.plans.push(PlanProgress { plan: "gospels-40".into(), start: "2026-11-06".into(), done: vec![1, 2, 4], modified: 0 });
         data.highlights.push(Highlight {
             start: Ref::parse("Dan.13.45").unwrap(),
             end: Ref::parse("Dan.13.45").unwrap(),
             color: "yellow".into(),
+            category: "prophecy".into(),
+            modified: 0,
         });
-        data.bookmarks.push(Bookmark { id: "b1".into(), reference: Ref::parse("John.3.16").unwrap(), label: String::new() });
+        data.bookmarks.push(Bookmark { id: "b1".into(), reference: Ref::parse("John.3.16").unwrap(), label: String::new(), folder: "Gospel".into(), modified: 0 });
+        data.journal.push(JournalEntry {
+            id: "j1".into(),
+            date: "2026-12-20".into(),
+            start: Ref::parse("Luke.1.39").unwrap(),
+            end: Ref::parse("Luke.1.45").unwrap(),
+            meditation: "She went in haste.".into(),
+            prayer: String::new(),
+            contemplation: String::new(),
+            action: "Visit someone alone.".into(),
+            modified: 0,
+        });
+        data.cards.push(Card { id: "c1".into(), kind: "verse".into(), target: "John.3.16-John.3.16".into(), due: "2026-12-21".into(), interval: 1, ease: 2500, reps: 1, modified: 0 });
+        data.days.push(DayLog { day: "2026-12-20".into(), chapters: vec!["Luke.1".into(), "Ps.23".into()], modified: 0 });
         data.saved_videos.push("ps23".into());
-        data.video_lists.push(VideoList { id: "l1".into(), name: "Psalms".into(), videos: vec!["ps23".into()] });
-        data.saved_searches.push(SavedSearch { id: "s1".into(), query: "G25 NEAR/3 G2316".into(), label: "love and God".into() });
+        data.video_lists.push(VideoList { id: "l1".into(), name: "Psalms".into(), videos: vec!["ps23".into()], modified: 0 });
+        data.saved_searches.push(SavedSearch { id: "s1".into(), query: "G25 NEAR/3 G2316".into(), label: "love and God".into(), modified: 0 });
         data.video_anchors.push(VideoAnchor {
             id: "a1".into(),
             video: "ps23".into(),
             start: Ref::parse("Ps.23.1").unwrap(),
             end: Ref::parse("Ps.23.4").unwrap(),
+            modified: 0,
         });
+        data.removed.push(Removed { kind: "note".into(), key: "n0".into(), at: 1_764_000_000_000 });
         data
     }
 
@@ -324,6 +480,7 @@ mod tests {
         old.video_anchors.clear();
         old.saved_searches.clear();
         old.plans.clear();
+        old.removed.clear();
         old.notes.truncate(1);
         let bytes = old.to_archive().unwrap();
         let mut entries = read_archive(&bytes).unwrap();
@@ -332,6 +489,42 @@ mod tests {
         entries.retain(|e| e.name != "content/plans.json");
         let rewritten = write_archive(entries).unwrap();
         assert_eq!(UserData::from_archive(&rewritten).unwrap(), old);
+    }
+
+    /// Files written by the code of each published format, from tests/fixtures.
+    fn fixture(version: &str) -> UserData {
+        let path = format!("{}/../../tests/fixtures/user-{version}.grt", env!("CARGO_MANIFEST_DIR"));
+        UserData::from_archive(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn files_written_by_every_version_open_whole() {
+        for version in ["0.1", "0.2", "0.3", "0.5"] {
+            let data = fixture(version);
+            let current = data.reading.current.as_ref().unwrap();
+            assert_eq!((current.module.as_str(), current.reference.to_string()), ("MAR", "John.3.16".to_string()), "{version}");
+            assert_eq!(data.reading.history.len(), 2, "{version}");
+            let notes: Vec<(&str, &str)> = data.notes.iter().map(|n| (n.id.as_str(), n.text.as_str())).collect();
+            assert_eq!(notes, [("n1", "God so loved the world."), ("n2", "Wisdom speaks; see [[n1]].")], "{version}");
+            assert_eq!(data.highlights[0].color, "yellow", "{version}");
+            assert_eq!(data.bookmarks[0].label, "Go into all the world", "{version}");
+            assert_eq!(data.saved_videos, ["ps23"], "{version}");
+            // What each version could hold is still there, and saving again loses nothing.
+            if version != "0.1" {
+                assert_eq!(data.video_lists[0].videos, ["ps23"], "{version}");
+                assert_eq!(data.video_anchors[0].end.to_string(), "Ps.23.6", "{version}");
+            }
+            if version >= "0.3" {
+                assert_eq!(data.saved_searches[0].query, "G25 NEAR/3 G2316", "{version}");
+            }
+            if version >= "0.5" {
+                assert_eq!(data.plans[0].done, [1, 2, 4]);
+                assert_eq!(data.notes[0].tags, ["love"]);
+                assert_eq!(data.notes[0].quote, "Dio ha tanto amato");
+                assert_eq!(data.notes[0].links, ["n2"]);
+            }
+            assert_eq!(UserData::from_archive(&data.to_archive().unwrap()).unwrap(), data, "{version}");
+        }
     }
 
     #[test]

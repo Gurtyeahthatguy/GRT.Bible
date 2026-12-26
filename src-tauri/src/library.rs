@@ -227,6 +227,9 @@ pub struct VerseView {
     pub paragraph: bool,
     pub canon: String,
     pub canon_end: String,
+    /// Words of Jesus, as character ranges of the text.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub red: Vec<[u32; 2]>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -264,7 +267,8 @@ pub fn chapter(entry: &Entry, osis: &str, chapter: u16) -> Result<ChapterView, S
         .into_iter()
         .map(|v| {
             let (a, b) = s.to_canon(Ref::new(index, v.chapter, v.verse));
-            VerseView { verse: v.verse, text: v.text, paragraph: v.paragraph, canon: a.osis(), canon_end: b.osis() }
+            let red = raw.red.iter().filter(|r| r.chapter == v.chapter && r.verse == v.verse).map(|r| [r.start, r.end]).collect();
+            VerseView { verse: v.verse, text: v.text, paragraph: v.paragraph, canon: a.osis(), canon_end: b.osis(), red }
         })
         .collect();
     let canon_refs: Vec<Ref> = verses.iter().filter_map(|v| Ref::parse(&v.canon)).filter(Ref::in_canon).collect();
@@ -424,6 +428,25 @@ pub struct HitView {
     pub text: String,
     /// Words to mark that the query found by lemma, number or form.
     pub marks: Vec<String>,
+}
+
+/// Where a module's word index lives: named by the pack's size and time, so a new pack gets a new index.
+pub fn index_path(dir: &Path, entry: &Entry) -> PathBuf {
+    let meta = std::fs::metadata(&entry.path).ok();
+    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let time = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    let name = format!("{}-{size}-{time}.sqlite", entry.info.abbreviation);
+    // Indexes of earlier copies of the same pack are left behind otherwise.
+    let prefix = format!("{}-", entry.info.abbreviation);
+    if let Ok(found) = std::fs::read_dir(dir) {
+        for file in found.flatten() {
+            let other = file.file_name().to_string_lossy().to_string();
+            if other.starts_with(&prefix) && other != name && other[prefix.len()..].starts_with(|c: char| c.is_ascii_digit()) {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+    }
+    dir.join(name)
 }
 
 #[derive(Debug, Clone, Serialize)]

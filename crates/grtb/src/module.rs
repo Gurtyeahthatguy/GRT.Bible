@@ -17,7 +17,7 @@ use crate::markup::strong_number;
 use crate::refs::Ref;
 use crate::text::fold;
 
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 pub const EXTENSION: &str = "grtb";
 const APPLICATION_ID: i64 = 0x4752_5442;
 
@@ -146,8 +146,50 @@ CREATE TABLE shapes (
 CREATE INDEX events_first ON events (first);
 ";
 
+const PEOPLE_SCHEMA: &str = "
+CREATE TABLE people (
+    entry       INTEGER PRIMARY KEY,
+    gender      TEXT NOT NULL,
+    born        INTEGER,
+    died        INTEGER
+);
+CREATE TABLE relations (
+    person      INTEGER NOT NULL,
+    relation    TEXT NOT NULL,
+    other       INTEGER NOT NULL
+);
+CREATE INDEX relations_person ON relations (person);
+CREATE INDEX relations_other ON relations (other);
+";
+
+const RED_SCHEMA: &str = "
+CREATE TABLE red (
+    book_id     INTEGER NOT NULL,
+    chapter     INTEGER NOT NULL,
+    verse       INTEGER NOT NULL,
+    start       INTEGER NOT NULL,
+    end         INTEGER NOT NULL,
+    PRIMARY KEY (book_id, chapter, verse, start)
+) WITHOUT ROWID;
+";
+
+const SYNTAX_SCHEMA: &str = "
+CREATE TABLE syntax (
+    book_id     INTEGER NOT NULL,
+    chapter     INTEGER NOT NULL,
+    verse       INTEGER NOT NULL,
+    position    INTEGER NOT NULL,
+    head        INTEGER NOT NULL,
+    role        TEXT NOT NULL,
+    PRIMARY KEY (book_id, chapter, verse, position)
+) WITHOUT ROWID;
+";
+
+/// How one person is kin to another, as a people module stores it.
+pub const RELATIONS: [&str; 5] = ["father", "mother", "partner", "child", "sibling"];
+
 /// What a module holds.
-pub const KINDS: [&str; 8] = ["bible", "commentary", "dictionary", "crossrefs", "book", "apparatus", "harmony", "atlas"];
+pub const KINDS: [&str; 9] = ["bible", "commentary", "dictionary", "crossrefs", "book", "apparatus", "harmony", "atlas", "people"];
 
 /// A reference as one sortable number: book, chapter and verse in fixed places.
 pub fn pack(r: Ref) -> i64 {
@@ -267,6 +309,15 @@ pub struct NoteRow {
     pub text: String,
 }
 
+/// Words of Jesus within a verse, in characters of its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedRow {
+    pub chapter: u16,
+    pub verse: u16,
+    pub start: u32,
+    pub end: u32,
+}
+
 /// A verse with its words tagged, kept for the study of the original languages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaggedRow {
@@ -293,6 +344,10 @@ pub struct WordRow {
     pub morph: String,
     /// Which morpheme of a Hebrew word carries its lemma.
     pub main: u8,
+    /// Position in the verse of the word this one depends on, 0 for none.
+    pub head: u32,
+    /// What the word does in its clause, empty where the source gives no syntax.
+    pub role: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -303,6 +358,7 @@ pub struct BookContent {
     pub tagged: Vec<TaggedRow>,
     /// In reading order within each verse.
     pub words: Vec<WordRow>,
+    pub red: Vec<RedRow>,
 }
 
 impl BookContent {
@@ -319,6 +375,7 @@ impl BookContent {
         self.tagged.sort_by_key(|t| (t.chapter, t.verse));
         self.tagged.dedup_by_key(|t| (t.chapter, t.verse));
         self.words.sort_by_key(|w| (w.chapter, w.verse));
+        self.red.sort_by_key(|r| (r.chapter, r.verse, r.start));
     }
 }
 
@@ -340,6 +397,27 @@ pub struct EntryContent {
     pub point: Option<(i32, i32)>,
     /// First and last year of an event, negative before Christ.
     pub years: Option<(i32, i32)>,
+    /// What a people module knows of a person besides the verses.
+    pub person: Option<Person>,
+}
+
+/// A person of the Bible.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Person {
+    /// `male`, `female` or empty.
+    pub gender: String,
+    /// Years of birth and death, negative before Christ.
+    pub born: Option<i32>,
+    pub died: Option<i32>,
+}
+
+/// Kinship between two entries, by their positions in the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Relation {
+    pub person: u32,
+    /// One of `RELATIONS`.
+    pub relation: String,
+    pub other: u32,
 }
 
 /// The references one verse sends the reader to, under one heading.
@@ -370,6 +448,7 @@ pub struct ModuleContent {
     pub links: Vec<LinkGroup>,
     /// Outlines of a map: kind (`land`, `lake`, `river`) and SVG path data in map units.
     pub shapes: Vec<(String, String)>,
+    pub relations: Vec<Relation>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -394,7 +473,11 @@ pub fn write(path: &Path, content: &ModuleContent) -> Result<(), String> {
         let mut manifest = content.manifest.clone();
         let needs_words = content.books.values().any(|b| !b.words.is_empty()) || content.entries.iter().any(|e| !e.aliases.is_empty());
         let atlas = content.entries.iter().any(|e| e.point.is_some() || e.years.is_some()) || !content.shapes.is_empty();
-        manifest.schema_version = manifest.schema_version.min(if atlas || KINDS[5..].contains(&manifest.kind.as_str()) {
+        let people = content.entries.iter().any(|e| e.person.is_some()) || !content.relations.is_empty();
+        let syntax = content.books.values().any(|b| b.words.iter().any(|w| !w.role.is_empty()));
+        manifest.schema_version = manifest.schema_version.min(if people || syntax || manifest.kind == "people" {
+            5
+        } else if atlas || KINDS[5..].contains(&manifest.kind.as_str()) {
             4
         } else if needs_words {
             3
@@ -403,6 +486,16 @@ pub fn write(path: &Path, content: &ModuleContent) -> Result<(), String> {
         });
         if atlas {
             db.execute_batch(ATLAS_SCHEMA).map_err(err)?;
+        }
+        if people {
+            db.execute_batch(PEOPLE_SCHEMA).map_err(err)?;
+        }
+        if syntax {
+            db.execute_batch(SYNTAX_SCHEMA).map_err(err)?;
+        }
+        // Older readers pass the table by, and show the words of Jesus in black.
+        if content.books.values().any(|b| !b.red.is_empty()) {
+            db.execute_batch(RED_SCHEMA).map_err(err)?;
         }
         let mut meta: Vec<(String, String)> = manifest.pairs().into_iter().map(|(k, v)| (k.to_string(), v)).collect();
         if let Some(report) = &content.integrity {
@@ -452,6 +545,13 @@ pub fn write(path: &Path, content: &ModuleContent) -> Result<(), String> {
                 tx.execute(
                     "INSERT INTO notes (book_id, chapter, verse, marker, text) VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![b.index, n.chapter, n.verse, n.marker, n.text],
+                )
+                .map_err(err)?;
+            }
+            for r in &body.red {
+                tx.execute(
+                    "INSERT OR IGNORE INTO red (book_id, chapter, verse, start, end) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![b.index, r.chapter, r.verse, r.start, r.end],
                 )
                 .map_err(err)?;
             }
@@ -525,6 +625,13 @@ fn write_words(
             params![book, w.chapter, w.verse, position, w.text, lemma, morph],
         )
         .map_err(err)?;
+        if !w.role.is_empty() {
+            tx.execute(
+                "INSERT INTO syntax (book_id, chapter, verse, position, head, role) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![book, w.chapter, w.verse, position, w.head, w.role],
+            )
+            .map_err(err)?;
+        }
     }
     Ok(())
 }
@@ -553,6 +660,21 @@ fn write_resources(tx: &rusqlite::Transaction, content: &ModuleContent) -> Resul
         if let Some((first, last)) = e.years {
             tx.execute("INSERT INTO events (entry, first, last) VALUES (?1, ?2, ?3)", params![id, first, last]).map_err(err)?;
         }
+        if let Some(p) = &e.person {
+            tx.execute("INSERT INTO people (entry, gender, born, died) VALUES (?1, ?2, ?3, ?4)", params![id, p.gender, p.born, p.died])
+                .map_err(err)?;
+        }
+    }
+    let count = content.entries.len() as u32;
+    for r in &content.relations {
+        if r.person >= count || r.other >= count || !RELATIONS.contains(&r.relation.as_str()) {
+            return Err(format!("bad relation {} {} {}", r.person, r.relation, r.other));
+        }
+        tx.execute(
+            "INSERT INTO relations (person, relation, other) VALUES (?1, ?2, ?3)",
+            params![r.person as i64 + 1, r.relation, r.other as i64 + 1],
+        )
+        .map_err(err)?;
     }
     for (i, (kind, path)) in content.shapes.iter().enumerate() {
         tx.execute("INSERT INTO shapes (id, kind, path) VALUES (?1, ?2, ?3)", params![i as i64 + 1, kind, path]).map_err(err)?;
@@ -582,6 +704,7 @@ pub struct Chapter {
     pub verses: Vec<VerseRow>,
     pub titles: Vec<TitleRow>,
     pub notes: Vec<NoteRow>,
+    pub red: Vec<RedRow>,
 }
 
 /// An entry as the interface reads it.
@@ -617,6 +740,9 @@ pub struct WordView {
     pub morph: String,
     pub features: String,
     pub xlit: String,
+    /// Position of the word this one depends on, 0 for none or where the module has no syntax.
+    pub head: u32,
+    pub role: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -667,6 +793,36 @@ pub struct PlaceView {
     pub lon: f64,
     /// Verses citing it, in the range asked or in the whole Bible.
     pub count: u32,
+}
+
+/// A person in a list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonView {
+    pub id: i64,
+    pub title: String,
+    pub gender: String,
+    pub born: Option<i32>,
+    pub died: Option<i32>,
+    /// Verses naming them, in the range asked or in the whole Bible.
+    pub count: u32,
+}
+
+/// A section of a book that cites a verse, with the titles of the sections above it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cited {
+    pub id: i64,
+    pub key: String,
+    pub title: String,
+    /// Outermost first.
+    pub path: Vec<String>,
+}
+
+/// A person with their family.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonPage {
+    pub person: PersonView,
+    /// Relation and the relative, in the order of `RELATIONS`, then of the list.
+    pub family: Vec<(String, PersonView)>,
 }
 
 /// An event on the timeline.
@@ -730,6 +886,8 @@ pub struct Module {
     db: Connection,
     pub manifest: Manifest,
     pub integrity: Option<Report>,
+    /// The passages of each entry, read in one pass the first time one is asked for: `spans` has no index by entry.
+    spans: std::cell::OnceCell<std::collections::HashMap<i64, Vec<(i64, i64)>>>,
 }
 
 impl Module {
@@ -760,7 +918,7 @@ impl Module {
             return Err(format!("{} needs a newer GRT Bible (schema {})", path.display(), manifest.schema_version));
         }
         let integrity = map.get("integrity").and_then(|s| serde_json::from_str(s).ok());
-        let module = Module { db, manifest, integrity };
+        let module = Module { db, manifest, integrity, spans: std::cell::OnceCell::new() };
         module.check_tables()?;
         Ok(module)
     }
@@ -837,11 +995,17 @@ impl Module {
     }
 
     fn spans_of(&self, id: i64) -> Result<Vec<String>, String> {
-        let mut stmt = self.db.prepare_cached("SELECT first, last FROM spans WHERE entry = ?1 ORDER BY first").map_err(err)?;
-        let rows = stmt
-            .query_map(params![id], |r| Ok(range_osis(unpack(r.get(0)?), unpack(r.get(1)?))))
-            .map_err(err)?;
-        rows.collect::<Result<_, _>>().map_err(err)
+        if self.spans.get().is_none() {
+            let mut all: std::collections::HashMap<i64, Vec<(i64, i64)>> = std::collections::HashMap::new();
+            let mut stmt = self.db.prepare("SELECT entry, first, last FROM spans ORDER BY entry, first, rowid").map_err(err)?;
+            let mut rows = stmt.query([]).map_err(err)?;
+            while let Some(row) = rows.next().map_err(err)? {
+                all.entry(row.get(0).map_err(err)?).or_default().push((row.get(1).map_err(err)?, row.get(2).map_err(err)?));
+            }
+            let _ = self.spans.set(all);
+        }
+        let found = self.spans.get().and_then(|all| all.get(&id));
+        Ok(found.map(|list| list.iter().map(|&(a, b)| range_osis(unpack(a), unpack(b))).collect()).unwrap_or_default())
     }
 
     fn entry_rows(&self, sql: &str, args: impl rusqlite::Params) -> Result<Vec<EntryRow>, String> {
@@ -875,6 +1039,17 @@ impl Module {
         })
     }
 
+    /// Calls `f` with the id, title and body of every entry, in id order.
+    pub fn each_entry(&self, mut f: impl FnMut(i64, &str, &str)) -> Result<(), String> {
+        let mut stmt = self.db.prepare("SELECT id, title, body FROM entries ORDER BY id").map_err(err)?;
+        let mut rows = stmt.query([]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let (id, title, body): (i64, String, String) = (row.get(0).map_err(err)?, row.get(1).map_err(err)?, row.get(2).map_err(err)?);
+            f(id, &title, &body);
+        }
+        Ok(())
+    }
+
     pub fn entry(&self, id: i64) -> Result<Option<EntryRow>, String> {
         Ok(self.entry_rows("SELECT id, parent, key, title, body FROM entries WHERE id = ?1", params![id])?.pop())
     }
@@ -890,6 +1065,49 @@ impl Module {
              ORDER BY id",
             params![whole, v, chapter, whole],
         )
+    }
+
+    /// Entries with a span that overlaps a passage of one book, in the order of the passage.
+    pub fn entries_over(&self, first: Ref, last: Ref) -> Result<Vec<EntryRow>, String> {
+        let (low, a, b) = (pack(Ref::new(first.book, 0, 0)), pack(first), pack(last));
+        self.entry_rows(
+            "SELECT e.id, e.parent, e.key, e.title, e.body FROM entries e JOIN (
+                 SELECT entry, MIN(first) AS start FROM spans WHERE first BETWEEN ?1 AND ?3 AND last >= ?2 GROUP BY entry) s ON s.entry = e.id
+             ORDER BY s.start, e.id",
+            params![low, a, b],
+        )
+    }
+
+    /// How many sections cite a verse, and the first of them in the book's order, without their text.
+    pub fn citing(&self, r: Ref, limit: u32) -> Result<(u32, Vec<Cited>), String> {
+        let (low, v) = (pack(Ref::new(r.book, 0, 0)), pack(r));
+        const CITING: &str = "SELECT DISTINCT entry FROM spans WHERE first BETWEEN ?1 AND ?2 AND last >= ?2";
+        let total: u32 = self.db.query_row(&format!("SELECT COUNT(*) FROM ({CITING})"), params![low, v], |row| row.get(0)).map_err(err)?;
+        let mut stmt = self
+            .db
+            .prepare_cached(&format!("SELECT id, key, title, parent FROM entries WHERE id IN ({CITING}) ORDER BY id LIMIT ?3"))
+            .map_err(err)?;
+        let rows: Vec<(i64, String, String, Option<i64>)> = stmt
+            .query_map(params![low, v, limit], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+            .map_err(err)?
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
+        let mut up = self.db.prepare_cached("SELECT parent, title FROM entries WHERE id = ?1").map_err(err)?;
+        let mut out = Vec::new();
+        for (id, key, title, mut parent) in rows {
+            let mut path = Vec::new();
+            while let Some(p) = parent {
+                let (next, t): (Option<i64>, String) = up.query_row(params![p], |row| Ok((row.get(0)?, row.get(1)?))).map_err(err)?;
+                path.push(t);
+                parent = next;
+                if path.len() > 8 {
+                    break;
+                }
+            }
+            path.reverse();
+            out.push(Cited { id, key, title, path });
+        }
+        Ok((total, out))
     }
 
     /// Dictionary entries that cite a verse, in the order of the dictionary.
@@ -1062,6 +1280,78 @@ impl Module {
         found
     }
 
+    fn person_row(r: &rusqlite::Row) -> rusqlite::Result<PersonView> {
+        Ok(PersonView { id: r.get(0)?, title: r.get(1)?, gender: r.get(2)?, born: r.get(3)?, died: r.get(4)?, count: r.get(5)? })
+    }
+
+    /// People named between two verses, most named first, then in the order they come.
+    pub fn people_in(&self, first: Ref, last: Ref) -> Result<Vec<PersonView>, String> {
+        if !self.has_table("people")? {
+            return Ok(Vec::new());
+        }
+        let (a, b) = (pack(first), pack(last));
+        let low = pack(Ref::new(first.book, 0, 0));
+        let mut stmt = self
+            .db
+            .prepare_cached(
+                "SELECT e.id, e.title, p.gender, p.born, p.died, COUNT(*) AS n FROM spans s
+                 JOIN people p ON p.entry = s.entry JOIN entries e ON e.id = s.entry
+                 WHERE s.first BETWEEN ?1 AND ?3 AND s.last >= ?2
+                 GROUP BY e.id ORDER BY n DESC, MIN(s.first), e.id",
+            )
+            .map_err(err)?;
+        let rows = stmt.query_map(params![low, a, b], Self::person_row);
+        let found = rows.map_err(err)?.collect::<Result<_, _>>().map_err(err);
+        found
+    }
+
+    /// People whose name, or another name of theirs, starts with the folded text, most named first.
+    pub fn person_search(&self, text: &str, limit: u32) -> Result<Vec<PersonView>, String> {
+        if !self.has_table("people")? {
+            return Ok(Vec::new());
+        }
+        let folded = fold(text.trim(), &self.manifest.language);
+        let mut stmt = self
+            .db
+            .prepare_cached(
+                "SELECT e.id, e.title, p.gender, p.born, p.died, (SELECT COUNT(*) FROM spans WHERE entry = e.id) AS n
+                 FROM entries e JOIN people p ON p.entry = e.id
+                 WHERE e.id IN (SELECT id FROM entries WHERE fold >= ?1 AND fold < ?1 || char(1114111)
+                                UNION SELECT entry FROM aliases WHERE alias >= ?1 AND alias < ?1 || char(1114111))
+                 ORDER BY n DESC, e.fold, e.id LIMIT ?2",
+            )
+            .map_err(err)?;
+        let rows = stmt.query_map(params![folded, limit], Self::person_row);
+        let found = rows.map_err(err)?.collect::<Result<_, _>>().map_err(err);
+        found
+    }
+
+    /// A person and their family, or nothing when the entry is not a person.
+    pub fn person(&self, id: i64) -> Result<Option<PersonPage>, String> {
+        if !self.has_table("people")? {
+            return Ok(None);
+        }
+        const VIEW: &str = "SELECT e.id, e.title, p.gender, p.born, p.died, (SELECT COUNT(*) FROM spans WHERE entry = e.id)
+                            FROM entries e JOIN people p ON p.entry = e.id";
+        let person = self.db.query_row(&format!("{VIEW} WHERE e.id = ?1"), params![id], Self::person_row).optional().map_err(err)?;
+        let Some(person) = person else { return Ok(None) };
+        let mut stmt = self
+            .db
+            .prepare_cached(&format!(
+                "SELECT r.relation, v.* FROM relations r JOIN ({VIEW}) v ON v.id = r.other WHERE r.person = ?1 ORDER BY r.rowid"
+            ))
+            .map_err(err)?;
+        let rows = stmt.query_map(params![id], |r| {
+            let relation: String = r.get(0)?;
+            let p = PersonView { id: r.get(1)?, title: r.get(2)?, gender: r.get(3)?, born: r.get(4)?, died: r.get(5)?, count: r.get(6)? };
+            Ok((relation, p))
+        });
+        let mut family: Vec<(String, PersonView)> = rows.map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+        family.sort_by_key(|(r, _)| RELATIONS.iter().position(|k| k == r).unwrap_or(RELATIONS.len()));
+        family.dedup_by(|a, b| a.0 == b.0 && a.1.id == b.1.id);
+        Ok(Some(PersonPage { person, family }))
+    }
+
     /// The outlines of the map.
     pub fn shapes(&self) -> Result<Vec<(String, String)>, String> {
         if !self.has_table("shapes")? {
@@ -1106,14 +1396,19 @@ impl Module {
         if !self.has_table("words")? {
             return Ok(Vec::new());
         }
+        let syntax = if self.has_table("syntax")? {
+            "LEFT JOIN syntax x ON x.book_id = w.book_id AND x.chapter = w.chapter AND x.verse = w.verse AND x.position = w.position"
+        } else {
+            "LEFT JOIN (SELECT 0 AS head, '' AS role) x ON 0"
+        };
         let mut stmt = self
             .db
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "SELECT w.verse, w.position, w.text, COALESCE(l.lemma, ''), COALESCE(l.strong, ''), COALESCE(l.gloss, ''),
-                        COALESCE(m.code, ''), COALESCE(m.features, ''), COALESCE(l.xlit, '')
-                 FROM words w LEFT JOIN lemmas l ON l.id = w.lemma LEFT JOIN morphs m ON m.id = w.morph
-                 WHERE w.book_id = ?1 AND w.chapter = ?2 ORDER BY w.verse, w.position",
-            )
+                        COALESCE(m.code, ''), COALESCE(m.features, ''), COALESCE(l.xlit, ''), COALESCE(x.head, 0), COALESCE(x.role, '')
+                 FROM words w LEFT JOIN lemmas l ON l.id = w.lemma LEFT JOIN morphs m ON m.id = w.morph {syntax}
+                 WHERE w.book_id = ?1 AND w.chapter = ?2 ORDER BY w.verse, w.position"
+            ))
             .map_err(err)?;
         let rows = stmt
             .query_map(params![book, chapter], |r| {
@@ -1127,6 +1422,8 @@ impl Module {
                     morph: r.get(6)?,
                     features: r.get(7)?,
                     xlit: r.get(8)?,
+                    head: r.get(9)?,
+                    role: r.get(10)?,
                 })
             })
             .map_err(err)?;
@@ -1321,6 +1618,17 @@ impl Module {
             .map_err(err)?
             .collect::<Result<_, _>>()
             .map_err(err)?;
+        if self.has_table("red")? {
+            let mut stmt = self
+                .db
+                .prepare_cached("SELECT chapter, verse, start, end FROM red WHERE book_id = ?1 AND chapter = ?2 ORDER BY verse, start")
+                .map_err(err)?;
+            out.red = stmt
+                .query_map(params![book, chapter], |r| Ok(RedRow { chapter: r.get(0)?, verse: r.get(1)?, start: r.get(2)?, end: r.get(3)? }))
+                .map_err(err)?
+                .collect::<Result<_, _>>()
+                .map_err(err)?;
+        }
         Ok(out)
     }
 
@@ -1462,6 +1770,27 @@ mod tests {
     }
 
     #[test]
+    fn a_word_index_is_built_once_and_ranks_titles_first() {
+        let entry = |key: &str, body: &str| EntryContent { key: key.into(), title: key.into(), body: body.into(), ..Default::default() };
+        let (dir, m) = written("dictionary", vec![
+            entry("MOSES", "<p>The lawgiver, brother of Aaron.</p>"),
+            entry("AARON", "<p>Brother of Moses, the first high priest.</p>"),
+            entry("ZION", "<p>A hill of Jerusalem.</p>"),
+        ], vec![]);
+        let path = dir.path().join("index").join("TST.sqlite");
+        let index = crate::index::EntryIndex::open_or_build(&m, &path).unwrap();
+        let (total, hits) = index.search(&m, "\"aaron\"*", &["aaron".into()], 10, 0).unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(hits[0].title, "AARON");
+        assert_eq!(hits[1].title, "MOSES");
+        assert!(hits[1].snippet.contains("Aaron"));
+        drop(index);
+        let again = crate::index::EntryIndex::open_or_build(&m, &path).unwrap();
+        assert_eq!(again.search(&m, "\"jerusalem\"*", &["jerusalem".into()], 10, 0).unwrap().0, 1);
+        assert!(!path.with_extension("building").exists());
+    }
+
+    #[test]
     fn a_dictionary_answers_by_the_verses_it_cites() {
         let entry = |key: &str, spans: Vec<(Ref, Ref)>| EntryContent { key: key.into(), title: key.into(), body: String::new(), spans, ..Default::default() };
         let (_dir, m) = written("dictionary", vec![
@@ -1506,6 +1835,121 @@ mod tests {
         // Packs of older kinds still declare the schema older programs read.
         let (_dir, old) = written("commentary", vec![EntryContent { title: "A".into(), body: "<p>a</p>".into(), spans: vec![(r("Gen.1.1"), r("Gen.1.1"))], ..Default::default() }], vec![]);
         assert_eq!(old.manifest.schema_version, 2);
+    }
+
+    #[test]
+    fn people_answer_by_passage_name_and_family() {
+        let person = |title: &str, aliases: &[&str], spans: Vec<(Ref, Ref)>, gender: &str, born| EntryContent {
+            key: title.into(),
+            title: title.into(),
+            body: format!("<p>{title}</p>"),
+            spans,
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            person: Some(Person { gender: gender.into(), born, died: None }),
+            ..Default::default()
+        };
+        let mut content = crate::assemble::assemble_resource(&description(), "people", vec![
+            person("Abraham", &["Abram"], vec![(r("Gen.12.1"), r("Gen.12.1")), (r("Gen.12.4"), r("Gen.12.5")), (r("Gen.17.5"), r("Gen.17.5"))], "male", Some(-2166)),
+            person("Sarah", &["Sarai"], vec![(r("Gen.12.5"), r("Gen.12.5"))], "female", None),
+            person("Isaac", &[], vec![(r("Gen.21.3"), r("Gen.21.3"))], "male", Some(-2066)),
+            person("Lot", &[], vec![(r("Gen.12.4"), r("Gen.12.5"))], "male", None),
+        ], vec![], vec![], "2026-12-05", "");
+        let kin = |person, relation: &str, other| Relation { person, relation: relation.into(), other };
+        content.relations = vec![kin(0, "child", 2), kin(0, "partner", 1), kin(1, "child", 2), kin(2, "father", 0), kin(2, "mother", 1)];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("PPL.grtb");
+        write(&path, &content).unwrap();
+        let m = Module::open(&path).unwrap();
+        assert_eq!(m.manifest.schema_version, 5);
+        let names = |list: Vec<PersonView>| list.into_iter().map(|p| (p.title, p.count)).collect::<Vec<_>>();
+        assert_eq!(names(m.people_in(r("Gen.12.0"), r("Gen.12.999")).unwrap()), [("Abraham".to_string(), 2), ("Lot".into(), 1), ("Sarah".into(), 1)]);
+        // Another name finds the person too, the most named first.
+        assert_eq!(names(m.person_search("sara", 5).unwrap()), [("Sarah".to_string(), 1)]);
+        assert_eq!(names(m.person_search("abr", 5).unwrap()), [("Abraham".to_string(), 3)]);
+        let isaac = m.person(3).unwrap().unwrap();
+        assert_eq!((isaac.person.gender.as_str(), isaac.person.born), ("male", Some(-2066)));
+        assert_eq!(isaac.family.iter().map(|(k, p)| (k.as_str(), p.title.as_str())).collect::<Vec<_>>(), [("father", "Abraham"), ("mother", "Sarah")]);
+        let abraham = m.person(1).unwrap().unwrap();
+        assert_eq!(abraham.family.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["partner", "child"]);
+        assert!(m.person(99).unwrap().is_none());
+        // A relation must name entries of the list and a known kinship.
+        content.relations.push(kin(0, "cousin", 3));
+        assert!(write(&dir.path().join("bad.grtb"), &content).is_err());
+    }
+
+    #[test]
+    fn a_book_names_the_sections_that_cite_a_verse() {
+        let section = |key: &str, parent: Option<u32>, spans: Vec<(Ref, Ref)>| EntryContent {
+            key: key.into(),
+            title: key.to_uppercase(),
+            body: "<p>text</p>".into(),
+            parent,
+            spans,
+            ..Default::default()
+        };
+        let content = crate::assemble::assemble_resource(&description(), "book", vec![
+            section("part", None, vec![]),
+            section("one", Some(0), vec![(r("Matt.16.18"), r("Matt.16.18"))]),
+            section("two", Some(0), vec![(r("Matt.16.13"), r("Matt.16.20")), (r("John.1.1"), r("John.1.1"))]),
+            section("three", Some(0), vec![(r("Matt.16.19"), r("Matt.16.19"))]),
+        ], vec![], vec![], "2026-12-20", "");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("BK.grtb");
+        write(&path, &content).unwrap();
+        let m = Module::open(&path).unwrap();
+        let (total, items) = m.citing(r("Matt.16.18"), 10).unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(items.iter().map(|c| (c.title.as_str(), c.path.clone())).collect::<Vec<_>>(), [("ONE", vec!["PART".to_string()]), ("TWO", vec!["PART".into()])]);
+        assert_eq!(m.citing(r("Matt.16.18"), 1).unwrap().1.len(), 1);
+        assert_eq!(m.citing(r("Gen.1.1"), 10).unwrap().0, 0);
+    }
+
+    #[test]
+    fn the_sections_over_a_chapter_come_in_its_order() {
+        let row = |key: &str, spans: Vec<(Ref, Ref)>| EntryContent { key: key.into(), title: key.into(), body: String::new(), spans, ..Default::default() };
+        let content = crate::assemble::assemble_resource(&description(), "harmony", vec![
+            row("late", vec![(r("Mark.1.9"), r("Mark.1.11")), (r("Matt.3.13"), r("Matt.3.17"))]),
+            row("early", vec![(r("Matt.3.1"), r("Matt.3.6"))]),
+            row("before", vec![(r("Matt.2.23"), r("Matt.3.2"))]),
+            row("elsewhere", vec![(r("Matt.4.1"), r("Matt.4.11"))]),
+        ], vec![], vec![], "2026-12-20", "");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("H.grtb");
+        write(&path, &content).unwrap();
+        let m = Module::open(&path).unwrap();
+        let keys = |a, b| m.entries_over(r(a), r(b)).unwrap().into_iter().map(|e| e.key).collect::<Vec<_>>();
+        assert_eq!(keys("Matt.3.1", "Matt.3.999"), ["before", "early", "late"]);
+        assert_eq!(keys("Mark.1.1", "Mark.1.999"), ["late"]);
+    }
+
+    #[test]
+    fn words_carry_their_syntax_where_the_source_gives_it() {
+        use crate::assemble::{assemble, Description};
+        let mut body = BookContent::default();
+        body.verses.push(VerseRow { chapter: 1, verse: 1, text: "ἐν ἀρχῇ ἦν ὁ λόγος".into(), paragraph: true });
+        for (text, head, role) in [("ἐν", 3, "adv"), ("ἀρχῇ", 1, "pp"), ("ἦν", 0, "v"), ("ὁ", 5, "det"), ("λόγος", 3, "s")] {
+            body.words.push(WordRow { chapter: 1, verse: 1, text: text.into(), head, role: role.into(), ..Default::default() });
+        }
+        let mut books = BTreeMap::new();
+        books.insert(crate::canon::book_by_osis("John").unwrap().index, body.clone());
+        let description = Description { id: "t".into(), abbreviation: "T".into(), title: "T".into(), language: "grc".into(), versification: "hebrew".into(), license: "x".into(), ..Default::default() };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("T.grtb");
+        write(&path, &assemble(&description, books.clone(), "2026-12-05", "")).unwrap();
+        let m = Module::open(&path).unwrap();
+        assert_eq!(m.manifest.schema_version, 5);
+        let john = crate::canon::book_by_osis("John").unwrap().index;
+        let words = m.chapter_words(john, 1).unwrap();
+        assert_eq!(words.iter().map(|w| (w.head, w.role.as_str())).collect::<Vec<_>>(), [(3, "adv"), (1, "pp"), (0, "v"), (5, "det"), (3, "s")]);
+        // Without syntax the module stays readable by 0.5 and the words have none.
+        for w in &mut books.values_mut().next().unwrap().words {
+            w.role.clear();
+        }
+        let plain = dir.path().join("P.grtb");
+        write(&plain, &assemble(&description, books, "2026-12-05", "")).unwrap();
+        let m = Module::open(&plain).unwrap();
+        assert_eq!(m.manifest.schema_version, 3);
+        assert!(m.chapter_words(john, 1).unwrap().iter().all(|w| w.head == 0 && w.role.is_empty()));
     }
 
     #[test]

@@ -6,6 +6,7 @@ mod martini;
 mod morphgnt;
 mod n1904;
 mod oshb;
+mod syntax;
 mod rtf;
 mod study;
 
@@ -26,8 +27,8 @@ Usage:
   grtb-convert sword   <folder|zip>      [options] -o <out.grtb>
                        a commentary, dictionary or book keeps its kind;
                        --as crossrefs reads a commentary as cross-references
-  grtb-convert morphgnt <folder> --lexemes <lexemes.yaml> [options] -o <out.grtb>
-  grtb-convert oshb    <folder> --index <LexicalIndex.xml> --aug <AugIndex.xml> [options] -o <out.grtb>
+  grtb-convert morphgnt <folder> --lexemes <lexemes.yaml> [--syntax <syntax.tsv>] [options] -o <out.grtb>
+  grtb-convert oshb    <folder> --index <LexicalIndex.xml> --aug <AugIndex.xml> [--syntax <syntax.tsv>] [options] -o <out.grtb>
   grtb-convert bdb     <BrownDriverBriggs.xml> --index <LexicalIndex.xml> [options] -o <out.grtb>
   grtb-convert haydock <haydock.tsv>      [options] -o <out.grtb>
   grtb-convert fathers <commentaries.sqlite> --excerpts catena|fathers [options] -o <out.grtb>
@@ -37,10 +38,18 @@ Usage:
                        the Eusebian canons: sections and canon tables
   grtb-convert atlas   <atlas.json>      [options] -o <out.grtb>
                        places, events and map outlines written by scripts/build-atlas.py
+  grtb-convert book    <book.json>       [options] -o <out.grtb>
+                       a book in sections written by scripts/build-books.py
+  grtb-convert people  <people.json>     [options] -o <out.grtb>
+                       people and their families written by scripts/build-people.py
   grtb-convert keygen  <secret.key>
                        writes a new signing key, readable only by its owner, and prints the public key
   grtb-convert sign    <module.grtb> --key <secret.key>
                        signs a module in place
+  grtb-convert sign-file <file> --key <secret.key>
+                       writes <file>.sig, a bare Ed25519 signature that openssl checks against release-key.pem
+  grtb-convert check-file <file>
+                       says whether <file>.sig is a signature of <file> by a key the program knows
   grtb-convert liturgy <YYYY-MM-DD> --to <YYYY-MM-DD>
                        prints the liturgical day and readings of each date as a line of JSON
   grtb-convert plans  plans
@@ -227,14 +236,16 @@ fn run() -> Result<(), String> {
         }
         "morphgnt" => {
             let lexemes = std::fs::read_to_string(args.options.get("lexemes").ok_or("--lexemes is required")?).map_err(|e| e.to_string())?;
-            let books = morphgnt::parse(&args.input, &morphgnt::lexemes(&lexemes))?;
-            write_module(&args, books, &hash_dir(&args.input)?)
+            let mut books = morphgnt::parse(&args.input, &morphgnt::lexemes(&lexemes))?;
+            let hash = with_syntax(&args, &mut books, "grc", hash_dir(&args.input)?)?;
+            write_module(&args, books, &hash)
         }
         "oshb" => {
             let index = std::fs::read_to_string(args.options.get("index").ok_or("--index is required")?).map_err(|e| e.to_string())?;
             let aug = std::fs::read_to_string(args.options.get("aug").ok_or("--aug is required")?).map_err(|e| e.to_string())?;
-            let books = oshb::parse(&args.input, &oshb::lexical_index(&index, &aug))?;
-            write_module(&args, books, &hash_dir(&args.input)?)
+            let mut books = oshb::parse(&args.input, &oshb::lexical_index(&index, &aug))?;
+            let hash = with_syntax(&args, &mut books, "hbo", hash_dir(&args.input)?)?;
+            write_module(&args, books, &hash)
         }
         "bdb" => {
             let index = std::fs::read_to_string(args.options.get("index").ok_or("--index is required")?).map_err(|e| e.to_string())?;
@@ -263,6 +274,24 @@ fn run() -> Result<(), String> {
             let content = assemble_resource(&description(&args)?, "commentary", entries, Vec::new(), Vec::new(), &generation_date(&args), &hash);
             module::write(output, &content)?;
             println!("{}: commentary with {} entries", output.display(), content.entries.len());
+            Ok(())
+        }
+        "book" => {
+            let (entries, bytes) = study::book(&args.input)?;
+            let output = args.output.as_ref().ok_or("-o is required")?;
+            let content = assemble_resource(&description(&args)?, "book", entries, Vec::new(), Vec::new(), &generation_date(&args), &sha256_hex(&bytes));
+            module::write(output, &content)?;
+            let cited = content.entries.iter().filter(|e| !e.spans.is_empty()).count();
+            println!("{}: book with {} sections, {cited} of them citing verses", output.display(), content.entries.len());
+            Ok(())
+        }
+        "people" => {
+            let (entries, relations, bytes) = study::people(&args.input)?;
+            let output = args.output.as_ref().ok_or("-o is required")?;
+            let mut content = assemble_resource(&description(&args)?, "people", entries, Vec::new(), Vec::new(), &generation_date(&args), &sha256_hex(&bytes));
+            content.relations = relations;
+            module::write(output, &content)?;
+            println!("{}: people with {} entries and {} ties", output.display(), content.entries.len(), content.relations.len());
             Ok(())
         }
         "apparatus" | "harmony" | "atlas" => {
@@ -300,19 +329,30 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         "sign" => {
-            let key = std::fs::read_to_string(args.options.get("key").ok_or("--key is required")?).map_err(|e| e.to_string())?;
-            let key = key.trim();
-            let mut seed = [0u8; 32];
-            if key.len() != 64 {
-                return Err("the key file must hold 64 hex digits".into());
-            }
-            for (i, byte) in seed.iter_mut().enumerate() {
-                *byte = u8::from_str_radix(&key[i * 2..i * 2 + 2], 16).map_err(|_| "the key file must hold 64 hex digits")?;
-            }
+            let seed = read_seed(args.options.get("key").ok_or("--key is required")?)?;
             let public = grtb::signing::sign(&args.input, &seed)?;
             let seal = grtb::signing::check(&Module::open(&args.input)?)?;
             println!("{}: signed by {} ({seal:?})", args.input.display(), grtb::signing::fingerprint(&public));
             Ok(())
+        }
+        "sign-file" => {
+            let seed = read_seed(args.options.get("key").ok_or("--key is required")?)?;
+            let data = std::fs::read(&args.input).map_err(|e| e.to_string())?;
+            let out = PathBuf::from(format!("{}.sig", args.input.display()));
+            std::fs::write(&out, grtb::signing::sign_file(&data, &seed)).map_err(|e| e.to_string())?;
+            println!("{}: signed by {}", out.display(), grtb::signing::fingerprint(&grtb::signing::public_key(&seed)));
+            Ok(())
+        }
+        "check-file" => {
+            let data = std::fs::read(&args.input).map_err(|e| e.to_string())?;
+            let signature = std::fs::read(format!("{}.sig", args.input.display())).map_err(|e| e.to_string())?;
+            match grtb::signing::check_file(&data, &signature) {
+                Some(by) => {
+                    println!("{}: signed by {by}", args.input.display());
+                    Ok(())
+                }
+                None => Err(format!("{}: the signature does not match a known key", args.input.display())),
+            }
         }
         "liturgy" => {
             let parse = |text: &str| grtb::liturgy::parse_date(text).ok_or_else(|| format!("not a date: {text}"));
@@ -396,9 +436,45 @@ fn measure(modules: &Path, packs: Option<PathBuf>) -> Result<(), String> {
             _ => {}
         }
     }
+    let read_ms = read.elapsed().as_millis();
+    // Word indexes of the commentaries, dictionaries and books: built once, then searched.
+    let scratch = std::env::temp_dir().join(format!("grt-measure-{}", std::process::id()));
+    let build = std::time::Instant::now();
+    // As the program does: one index per pack, each behind its own lock, built side by side and searched in turn.
+    let wanted: Vec<(PathBuf, PathBuf)> = opened
+        .iter()
+        .zip(&paths)
+        .filter(|(m, _)| ["commentary", "dictionary", "book"].contains(&m.kind()))
+        .map(|(_, p)| (p.clone(), scratch.join(format!("{}.sqlite", p.file_stem().unwrap_or_default().to_string_lossy()))))
+        .collect();
+    let size = |(pack, _): &(PathBuf, PathBuf)| std::fs::metadata(pack).map(|m| m.len()).unwrap_or(0);
+    let built = grtb::index::in_parallel(&wanted, size, |(pack, path)| -> Result<_, String> {
+        let m = Module::open(pack)?;
+        let index = grtb::index::EntryIndex::open_or_build(&m, path)?;
+        Ok(std::sync::Mutex::new((m, index)))
+    });
+    let indexes: Vec<_> = built.into_iter().collect::<Result<_, _>>()?;
+    let index_ms = build.elapsed().as_millis();
+    let index_kb: u64 = wanted.iter().map(|(_, p)| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum::<u64>() / 1024;
+    let search = std::time::Instant::now();
+    for word in ["faith", "jerusalem", "grace"] {
+        for pair in &indexes {
+            let guard = pair.lock().unwrap_or_else(|e| e.into_inner());
+            let (m, index) = &*guard;
+            if let Some(fts) = grtb::text::fts_query(word, &m.manifest.language) {
+                index.search(m, &fts, &[word.to_string()], 5, 0)?;
+            }
+        }
+    }
+    let library_search_ms = search.elapsed().as_millis() / 3;
+    drop(indexes);
+    let _ = std::fs::remove_dir_all(&scratch);
     println!("modules {}", opened.len());
     println!("open_ms {open_ms}");
-    println!("read_ms {}", read.elapsed().as_millis());
+    println!("read_ms {read_ms}");
+    println!("index_build_ms {index_ms}");
+    println!("index_kb {index_kb}");
+    println!("library_search_ms {library_search_ms}");
     if let Some(kb) = peak_kb() {
         println!("peak_kb {kb}");
     }
@@ -406,6 +482,16 @@ fn measure(modules: &Path, packs: Option<PathBuf>) -> Result<(), String> {
 }
 
 /// One checksum over the files of a folder, by name.
+/// Lays `--syntax` on the words, if given, and folds its bytes into the source hash.
+fn with_syntax(args: &Args, books: &mut BTreeMap<u8, BookContent>, language: &str, hash: String) -> Result<String, String> {
+    let Some(path) = args.options.get("syntax") else { return Ok(hash) };
+    let path = Path::new(path);
+    let (matched, total) = syntax::attach(books, &syntax::read(path, language)?, language);
+    println!("syntax for {matched} of {total} words");
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    Ok(sha256_hex(format!("{hash}{}", sha256_hex(&bytes)).as_bytes()))
+}
+
 fn hash_dir(dir: &Path) -> Result<String, String> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(dir).map_err(|e| e.to_string())?.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_file()).collect();
     paths.sort();
@@ -471,6 +557,20 @@ fn main() -> ExitCode {
 }
 
 /// Writes a secret file that only its owner can read.
+/// The secret seed in a key file written by keygen: 64 hex digits.
+fn read_seed(path: &str) -> Result<[u8; 32], String> {
+    let key = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let key = key.trim();
+    let mut seed = [0u8; 32];
+    if key.len() != 64 || !key.is_ascii() {
+        return Err("the key file must hold 64 hex digits".into());
+    }
+    for (i, byte) in seed.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&key[i * 2..i * 2 + 2], 16).map_err(|_| "the key file must hold 64 hex digits")?;
+    }
+    Ok(seed)
+}
+
 fn write_secret(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();

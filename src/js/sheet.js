@@ -142,3 +142,46 @@ ${body.join('\n')}
 </office:text></office:body></office:document>
 `;
 }
+
+/** The day of a time in milliseconds, in local time. */
+function dayOfTime(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** The notes and lectio entries of a period or a tag, day by day, as a sheet that prints and goes to Paper.
+ * `labelOf(osis)` names a verse; a note with no date, from before 1.0, comes only when no period is asked. */
+export function journalSheet(user, { from = '', to = '', tag = '' }, labelOf) {
+  const inPeriod = (day) => (!from || (day && day >= from)) && (!to || (day && day <= to));
+  const items = [];
+  for (const n of user.notes) {
+    if (tag && !(n.tags || []).includes(tag)) continue;
+    const day = n.modified ? dayOfTime(n.modified) : '';
+    if (!inPeriod(day)) continue;
+    const lines = [];
+    if (n.quote) lines.push({ text: `“${n.quote}”`, fine: true });
+    lines.push({ label: labelOf(n.start), text: n.text || '' });
+    if (n.tags?.length) lines.push({ text: n.tags.map((t) => `#${t}`).join(' '), fine: true });
+    items.push({ day, start: n.start, lines });
+  }
+  if (!tag) {
+    for (const e of user.journal || []) {
+      if (!inPeriod(e.date)) continue;
+      const lines = [{ label: 'Lectio divina', text: labelOf(e.start), fine: true }];
+      for (const [key, label] of [['meditation', 'Meditatio'], ['prayer', 'Oratio'], ['contemplation', 'Contemplatio'], ['action', 'Actio']]) {
+        if ((e[key] || '').trim()) lines.push({ label, text: e[key].trim() });
+      }
+      items.push({ day: e.date, start: e.start, lines });
+    }
+  }
+  items.sort((a, b) => (a.day || '').localeCompare(b.day || ''));
+  const sections = [];
+  for (const item of items) {
+    const heading = item.day ? new Date(`${item.day}T12:00:00`).toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) : 'Undated';
+    if (sections[sections.length - 1]?.heading !== heading) sections.push({ heading, lines: [] });
+    sections[sections.length - 1].lines.push(...item.lines);
+  }
+  const span = from || to ? `${from || '…'} to ${to || '…'}` : '';
+  const title = ['Study journal', tag ? `#${tag}` : '', span].filter(Boolean).join(' · ');
+  return { title, sections, count: items.length };
+}

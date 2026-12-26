@@ -32,7 +32,7 @@ pub fn open_archive(bytes: Vec<u8>) -> Result<zip::ZipArchive<std::io::Cursor<Ve
     let mut total = 0u64;
     for i in 0..archive.len() {
         let entry = archive.by_index_raw(i).map_err(|e| format!("not a readable ZIP: {e}"))?;
-        let name = entry.name().replace('\\', "/");
+        let name = entry.name().map_err(|e| format!("the archive names a file in a way that cannot be read: {e}"))?.replace('\\', "/");
         if name.starts_with('/') || name.split('/').any(|part| part == "..") || name.contains(':') {
             return Err(format!("the archive names a file outside itself: {name}"));
         }
@@ -98,7 +98,7 @@ pub fn read_usfm(path: &Path) -> Result<Loaded, String> {
         hash = sha256_hex(&bytes);
         if bytes.starts_with(b"PK") {
             let mut archive = open_archive(bytes)?;
-            let mut names: Vec<String> = archive.file_names().filter(|n| is_usfm_name(n)).map(str::to_string).collect();
+            let mut names: Vec<String> = archive.file_names().filter_map(Result::ok).filter(|n| is_usfm_name(n)).map(|n| n.into_owned()).collect();
             names.sort();
             for name in names {
                 let entry = archive.by_name(&name).map_err(|e| e.to_string())?;
@@ -143,6 +143,9 @@ fn shift_chapters(mut body: BookContent, chapter: Option<u16>, offset: i32) -> B
     for w in &mut body.words {
         w.chapter = fix(w.chapter);
     }
+    for r in &mut body.red {
+        r.chapter = fix(r.chapter);
+    }
     body
 }
 
@@ -153,6 +156,7 @@ fn take_chapters(body: &BookContent, keep: impl Fn(u16) -> bool) -> BookContent 
         notes: body.notes.iter().filter(|n| keep(n.chapter)).cloned().collect(),
         tagged: body.tagged.iter().filter(|t| keep(t.chapter)).cloned().collect(),
         words: body.words.iter().filter(|w| keep(w.chapter)).cloned().collect(),
+        red: body.red.iter().filter(|r| keep(r.chapter)).cloned().collect(),
     }
 }
 
@@ -162,6 +166,7 @@ fn append(target: &mut BookContent, extra: BookContent) {
     target.notes.extend(extra.notes);
     target.tagged.extend(extra.tagged);
     target.words.extend(extra.words);
+    target.red.extend(extra.red);
 }
 
 /// Fits source books into the 73-book canon and its chapter layout.

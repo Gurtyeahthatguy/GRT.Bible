@@ -1,10 +1,10 @@
-//! Study packs of 0.5: the SBLGNT apparatus, the Eusebian canons and the atlas of places and events.
+//! Study packs: the SBLGNT apparatus, the Eusebian canons, the atlas of places and events, and the people.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use grtb::markup::escape;
-use grtb::module::EntryContent;
+use grtb::module::{EntryContent, Person, Relation};
 use grtb::refs::Ref;
 use grtb::versification::scheme;
 
@@ -240,6 +240,189 @@ pub fn atlas(path: &Path) -> Result<(Vec<EntryContent>, Vec<(String, String)>, V
     Ok((entries, file.shapes, raw))
 }
 
+#[derive(serde::Deserialize)]
+struct PeopleFile {
+    people: Vec<PersonItem>,
+    relations: Vec<(u32, String, u32)>,
+}
+
+#[derive(serde::Deserialize)]
+struct PersonItem {
+    key: String,
+    title: String,
+    lines: Vec<String>,
+    dictionary: String,
+    verses: Vec<String>,
+    aliases: Vec<String>,
+    gender: String,
+    born: Option<i32>,
+    died: Option<i32>,
+}
+
+/// The range a Markdown link of Easton names: its anchor, ended by the label's last verse.
+fn easton_range(label: &str, anchor: &str) -> Option<(Ref, Ref)> {
+    let english = scheme("english");
+    let first = Ref::parse(anchor)?;
+    if anchor.split('.').count() == 2 {
+        // A whole chapter, in the internal numbering of that chapter.
+        let a = english.to_canon(first).0;
+        let count = grtb::canon::book(a.book)?.verse_count(a.chapter);
+        return (a.in_canon() && count > 0).then(|| (a, Ref::new(a.book, a.chapter, count)));
+    }
+    let tail = label.rsplit_once(':').map(|(_, t)| t).unwrap_or("");
+    let last = match tail.split_once('-').and_then(|(_, b)| b.trim().parse::<u16>().ok()) {
+        Some(v) if v > first.verse => Ref::new(first.book, first.chapter, v),
+        _ => first,
+    };
+    let (a, b) = (english.to_canon(first).0, english.to_canon(last).1);
+    (a.in_canon() && b.in_canon()).then_some((a, b))
+}
+
+/// Easton's Markdown as markup: paragraphs on blank lines, links to verses kept, nothing else.
+pub fn easton(text: &str) -> String {
+    let mut out = String::new();
+    for para in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+        out.push_str("<p>");
+        let mut rest = para;
+        while let Some(open) = rest.find('[') {
+            let link = rest[open..].find("](").and_then(|mid| rest[open + mid..].find(')').map(|end| (open + mid, open + mid + end)));
+            let Some((mid, end)) = link else { break };
+            out.push_str(&escape(&rest[..open]));
+            let label = &rest[open + 1..mid];
+            let anchor = rest[mid + 2..end].split_once('#').map(|(_, a)| a).unwrap_or("");
+            match easton_range(label, anchor) {
+                Some((a, b)) => out.push_str(&format!("<a data-ref=\"{}\">{}</a>", grtb::module::range_osis(a, b), escape(label))),
+                None => out.push_str(&escape(label)),
+            }
+            rest = &rest[end + 1..];
+        }
+        out.push_str(&escape(rest));
+        out.push_str("</p>");
+    }
+    out
+}
+
+/// People with their verses and Easton's article, and the ties between them.
+pub fn people(path: &Path) -> Result<(Vec<EntryContent>, Vec<Relation>, Vec<u8>), String> {
+    let raw = std::fs::read(path).map_err(|e| e.to_string())?;
+    let file: PeopleFile = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+    // The first verse as the source numbers it, the way English Bibles print it.
+    let firsts: Vec<Option<Ref>> = file.people.iter().map(|p| p.verses.iter().filter_map(|v| Ref::parse(v)).min()).collect();
+    let mut entries: Vec<EntryContent> = file
+        .people
+        .into_iter()
+        .map(|p| {
+            let mut body: String = p.lines.iter().map(|l| format!("<p>{}</p>", escape(l))).collect();
+            body.push_str(&easton(&p.dictionary));
+            EntryContent {
+                key: p.key,
+                title: p.title,
+                body,
+                spans: ranges(&p.verses),
+                aliases: p.aliases,
+                person: Some(Person { gender: p.gender, born: p.born, died: p.died }),
+                ..Default::default()
+            }
+        })
+        .collect();
+    // People of one name are told apart by the first verse that names each.
+    let mut seen: BTreeMap<String, u32> = BTreeMap::new();
+    for e in &entries {
+        *seen.entry(e.title.clone()).or_default() += 1;
+    }
+    for (e, first) in entries.iter_mut().zip(&firsts) {
+        if let (Some(n), Some(first)) = (seen.get(&e.title), first) {
+            if *n > 1 {
+                let osis = first.osis();
+                let book = osis.split('.').next().unwrap_or("");
+                e.title = format!("{}, {book} {}:{}", e.title, first.chapter, first.verse);
+            }
+        }
+    }
+    let relations = file.relations.into_iter().map(|(person, relation, other)| Relation { person, relation, other }).collect();
+    Ok((entries, relations, raw))
+}
+
+#[derive(serde::Deserialize)]
+struct BookFile {
+    /// The versification the references of the book follow.
+    numbering: String,
+    sections: Vec<BookSection>,
+}
+
+#[derive(serde::Deserialize)]
+struct BookSection {
+    key: String,
+    title: String,
+    parent: Option<u32>,
+    paragraphs: Vec<BookParagraph>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum BookParagraph {
+    Parts(Vec<BookPart>),
+    Heading { heading: String },
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum BookPart {
+    Text(String),
+    Reference(String, String),
+}
+
+/// A book in sections, its references made links and the verses each section cites.
+pub fn book(path: &Path) -> Result<(Vec<EntryContent>, Vec<u8>), String> {
+    let raw = std::fs::read(path).map_err(|e| e.to_string())?;
+    let file: BookFile = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+    if !grtb::versification::is_known(&file.numbering) {
+        return Err(format!("unknown numbering {}", file.numbering));
+    }
+    let numbering = scheme(&file.numbering);
+    let count = file.sections.len() as u32;
+    let mut entries = Vec::new();
+    for section in file.sections {
+        if section.parent.is_some_and(|p| p >= count) {
+            return Err(format!("{}: no section {:?}", section.title, section.parent));
+        }
+        let mut body = String::new();
+        let mut spans = Vec::new();
+        for paragraph in &section.paragraphs {
+            let paragraph = match paragraph {
+                BookParagraph::Heading { heading } => {
+                    body.push_str(&format!("<h4>{}</h4>", escape(heading)));
+                    continue;
+                }
+                BookParagraph::Parts(parts) => parts,
+            };
+            body.push_str("<p>");
+            for part in paragraph {
+                match part {
+                    BookPart::Text(t) => body.push_str(&escape(t)),
+                    BookPart::Reference(label, osis) => match grtb::refs::parse_range(osis) {
+                        Some((a, b)) => {
+                            let (a, b) = (numbering.to_canon(a).0, numbering.to_canon(b).1);
+                            if a.in_canon() && b.in_canon() && a <= b {
+                                body.push_str(&format!("<a data-ref=\"{}\">{}</a>", grtb::module::range_osis(a, b), escape(label)));
+                                spans.push((a, b));
+                            } else {
+                                body.push_str(&escape(label));
+                            }
+                        }
+                        None => body.push_str(&escape(label)),
+                    },
+                }
+            }
+            body.push_str("</p>");
+        }
+        spans.sort();
+        spans.dedup();
+        entries.push(EntryContent { parent: section.parent, key: section.key, title: section.title, body, spans, ..Default::default() });
+    }
+    Ok((entries, raw))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,6 +437,30 @@ mod tests {
         assert_eq!(verses[1].1.len(), 2);
         assert_eq!(verses[1].1[0], "<p><b>ὁ</b> <i>Treg NA28</i> ] – <i>WH</i>; αὐτός ἐστιν ὁ <i>RP</i></p>");
         assert!(verses[1].1[1].starts_with("<p><b>ἐρχόμενος</b>"));
+    }
+
+    #[test]
+    fn easton_links_become_references() {
+        let got = easton("Son of Terah ([Gen. 11:27](/gen#Gen.11.27)); see [Gen. 45:17-25](/gen#Gen.45.17) & more.\n\n Second.");
+        assert_eq!(got, "<p>Son of Terah (<a data-ref=\"Gen.11.27\">Gen. 11:27</a>); see <a data-ref=\"Gen.45.17-Gen.45.25\">Gen. 45:17-25</a> &amp; more.</p><p>Second.</p>");
+        assert_eq!(easton("[Luke 3](/luke#Luke.3) [x](y"), "<p><a data-ref=\"Luke.3.1-Luke.3.38\">Luke 3</a> [x](y</p>");
+    }
+
+    #[test]
+    fn a_book_links_its_references_in_the_internal_numbering() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.json");
+        let json = r#"{"numbering":"vulgate","sections":[
+            {"key":"01","title":"January","parent":null,"paragraphs":[]},
+            {"key":"01-01","title":"January 1","parent":0,"paragraphs":[{"heading":"A note"},["He said ",["Ps. cxv. 1","Ps.115.1"]," & more."],["Plain."]]}]}"#;
+        std::fs::write(&path, json).unwrap();
+        let (entries, _) = book(&path).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].parent, Some(0));
+        assert_eq!(entries[1].body, "<h4>A note</h4><p>He said <a data-ref=\"Ps.116.10\">Ps. cxv. 1</a> &amp; more.</p><p>Plain.</p>");
+        assert_eq!(entries[1].spans, vec![(Ref::parse("Ps.116.10").unwrap(), Ref::parse("Ps.116.10").unwrap())]);
+        std::fs::write(&path, json.replace("vulgate", "nowhere")).unwrap();
+        assert!(book(&path).is_err());
     }
 
     #[test]

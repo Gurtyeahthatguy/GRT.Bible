@@ -4,7 +4,7 @@ import { api, onAndroid, pickSave } from './api.js';
 import { clear, h, withBreaks } from './dom.js';
 import { renderChapter } from './reader.js';
 import { PAPERS } from './settings.js';
-import { sheetBlocks, sheetFodt } from './sheet.js';
+import { journalSheet, sheetBlocks, sheetFodt } from './sheet.js';
 
 const MM = 96 / 25.4;
 const MARGIN = { top: 16, bottom: 16, side: 18 };
@@ -193,18 +193,6 @@ function comparisonBlocks(view, print) {
   return [head, ...rows];
 }
 
-function notesBlocks(described) {
-  const blocks = [h('h1', {}, 'My notes')];
-  for (const d of described) {
-    blocks.push(h('h2', { class: 'keep' }, d.label));
-    if (d.text) blocks.push(h('p', { class: 'quote keep' }, d.text.replace(/\n/g, ' ')));
-    blocks.push(h('p', {}, withBreaks(d.note.text || '')));
-  }
-  return blocks;
-}
-
-// The preview
-
 function control(label, input) {
   return h('label', {}, label, input);
 }
@@ -259,7 +247,8 @@ export function openPrint(view, settings, saveSettings) {
   if (view.selection.size) kinds.unshift(['selection', 'The selected verses']);
   if (view.parallel) kinds.splice(view.selection.size ? 2 : 1, 0, ['comparison', 'The comparison']);
   if (view.sheet) kinds.push(['sheet', view.selection.size ? 'A study sheet of the selected verses' : 'A study sheet of this chapter']);
-  if (view.user.notes.length) kinds.push(['notes', 'All my notes']);
+  if (view.user.notes.length || view.user.journal?.length) kinds.push(['notes', 'My study journal']);
+  const period = { from: '', to: '', tag: '' };
   let what = view.initial && kinds.some(([k]) => k === view.initial) ? view.initial : kinds[0][0];
 
   const controls = h('span', { class: 'print-controls' });
@@ -273,7 +262,7 @@ export function openPrint(view, settings, saveSettings) {
     title: 'Save the sheet as a document that GRT Paper opens and edits',
     onclick: async () => {
       if (!sheet) return;
-      const path = await pickSave('Send the sheet to GRT Paper', `${sheet.title}.fodt`, [{ name: 'OpenDocument text', extensions: ['fodt'] }]);
+      const path = await pickSave('Send to GRT Paper', `${sheet.title.replace(/[\\/:*?"<>|#]/g, '').trim()}.fodt`, [{ name: 'OpenDocument text', extensions: ['fodt'] }]);
       if (!path) return;
       try {
         await api.saveText(path, sheetFodt(sheet));
@@ -297,15 +286,16 @@ export function openPrint(view, settings, saveSettings) {
       let blocks;
       let className = '';
       let header = { left: view.title, right: view.module.abbreviation };
-      toPaper.hidden = what !== 'sheet';
+      toPaper.hidden = what !== 'sheet' && what !== 'notes';
       if (what === 'sheet') {
         sheet = await view.sheet();
         blocks = sheetBlocks(sheet);
         header = { left: 'Study sheet', right: view.module.abbreviation };
         className = 'sheet';
       } else if (what === 'notes') {
-        blocks = notesBlocks(await view.describeNotes());
-        header = { left: 'My notes', right: view.module.abbreviation };
+        sheet = journalSheet(view.user, period, await view.verseLabels());
+        blocks = sheet.count ? sheetBlocks(sheet) : [h('h1', {}, sheet.title), h('p', {}, 'Nothing written in this period or with this tag.')];
+        header = { left: 'Study journal', right: '' };
       } else if (what === 'comparison') {
         blocks = comparisonBlocks(view, print);
         header = { left: view.title, right: view.parallel.modules.join(' · ') };
@@ -334,6 +324,17 @@ export function openPrint(view, settings, saveSettings) {
     return building;
   };
 
+  const journalControls = () => {
+    const date = (key, label) => {
+      const input = h('input', { type: 'date', value: period[key], 'aria-label': label });
+      input.addEventListener('change', () => { period[key] = input.value; rebuild(); });
+      return control(label, input);
+    };
+    const tags = [...new Set(view.user.notes.flatMap((n) => n.tags || []))].sort();
+    return [date('from', 'From'), date('to', 'To'),
+      tags.length ? control('Tag', select([['', 'Every note'], ...tags.map((t) => [t, `#${t}`])], period.tag, (v) => { period.tag = v; rebuild(); })) : null];
+  };
+
   const drawControls = () => {
     const change = (key) => (value) => {
       print = { ...print, [key]: value };
@@ -346,6 +347,7 @@ export function openPrint(view, settings, saveSettings) {
       control('Paper', select(Object.entries(PAPERS).map(([id, p]) => [id, p.label]), print.paper, change('paper'))),
       control('Text', select([8, 9, 10, 11, 12, 13, 14, 16].map((n) => [String(n), `${n} pt`]), String(print.size), (v) => change('size')(Number(v)))),
       what === 'notes' || what === 'sheet' ? null : toggle('Verse numbers', print.numbers, change('numbers')),
+      what === 'notes' ? journalControls() : null,
       what === 'chapter' || what === 'selection' ? [
         toggle('Headings', print.headings, change('headings')),
         toggle('Notes of the edition', print.editionNotes, change('editionNotes')),

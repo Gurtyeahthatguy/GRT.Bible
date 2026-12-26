@@ -1,4 +1,4 @@
-/** Search across one translation or all of them: words of the text, Strong's numbers, lemmas and forms. */
+/** Search across the translations, the commentaries, dictionaries and books, or the reader's notes. */
 
 import { api } from './api.js';
 import { clear, foldWithMap, h, markTerms } from './dom.js';
@@ -16,7 +16,9 @@ export function renderSearch(container, ctx, initial = '') {
   input.value = initial;
   const scope = h('select', { 'aria-label': 'Where to search' },
     h('option', { value: 'module' }, 'This translation'),
-    h('option', { value: 'all' }, 'All translations'));
+    h('option', { value: 'all' }, 'All translations'),
+    h('option', { value: 'library' }, 'Commentaries, dictionaries and books'),
+    h('option', { value: 'notes' }, 'My notes'));
   scope.value = settings.searchScope;
   const part = h('select', { 'aria-label': 'Which books' },
     h('option', { value: 'all' }, 'Whole Bible'),
@@ -39,6 +41,13 @@ export function renderSearch(container, ctx, initial = '') {
       h('button', {
         type: 'button',
         class: 'link',
+        'aria-label': `Colour the words of ${item.query} in the text`,
+        title: 'Colour its words in the text',
+        onclick: async () => (await import('./library.js')).addFilter(ctx, 'search', item.query, item.label || item.query),
+      }, ' ◐'),
+      h('button', {
+        type: 'button',
+        class: 'link',
         'aria-label': `Forget ${item.query}`,
         title: 'Forget this search',
         onclick: () => {
@@ -56,6 +65,73 @@ export function renderSearch(container, ctx, initial = '') {
     return module.books.filter((b) => ctx.testament(b.osis) === part.value).map((b) => b.osis);
   };
 
+  // Commentaries, dictionaries and books: the first matches of each, and more on request.
+  const runLibrary = async (query, ticket) => {
+    status.textContent = 'Searching the library… The first search of a module builds its index, once.';
+    let groups;
+    try {
+      groups = await api.librarySearch(query);
+    } catch (error) {
+      if (ticket === asked) status.textContent = `The search could not run: ${error}`;
+      return;
+    }
+    if (ticket !== asked) return;
+    clear(results);
+    const terms = query.split(/\s+/).map((w) => w.replace(/"/g, '')).filter(Boolean);
+    const total = groups.reduce((n, g) => n + g.total, 0);
+    status.textContent = total ? `${total} ${total === 1 ? 'entry' : 'entries'} in ${groups.length} ${groups.length === 1 ? 'module' : 'modules'}` : 'Nothing found in the commentaries, dictionaries and books.';
+    for (const group of groups) {
+      const module = ctx.allModules().find((m) => m.abbreviation === group.module);
+      const list = h('ol', { class: 'results' });
+      const addHits = (hits) => list.append(...hits.map((hit) => h('li', {},
+        h('button', {
+          class: 'result',
+          onclick: () => {
+            if (group.kind === 'commentary' && hit.span) {
+              const [first, last = first] = hit.span.split('-');
+              ctx.openRange(first, last);
+              ctx.openLibrary('passage');
+            } else {
+              ctx.openEntry(group.module, hit.key, hit.id);
+            }
+          },
+        },
+        h('span', { class: 'result-ref' }, hit.title || hit.key || (hit.span ? hit.span.replace(/\./g, ' ') : '·')),
+        h('span', { class: 'result-text', lang: module?.language }, markTerms(hit.snippet, terms, module?.language))))));
+      addHits(group.hits);
+      let shown = group.hits.length;
+      const moreHere = h('button', { class: 'more', hidden: shown >= group.total }, `More from ${group.module}`);
+      moreHere.addEventListener('click', async () => {
+        moreHere.disabled = true;
+        const [next] = await api.librarySearch(query, group.module, shown, 20).catch(() => []);
+        if (next) {
+          addHits(next.hits);
+          shown += next.hits.length;
+        }
+        moreHere.disabled = false;
+        moreHere.hidden = !next || shown >= group.total;
+      });
+      results.append(h('li', { class: 'result-group' },
+        h('h3', {}, `${group.title} `, h('span', { class: 'muted' }, `· ${group.total}`)), list, moreHere));
+    }
+  };
+
+  // The reader's own notes, searched here: their words, tags and the words they quote.
+  const runNotes = async (query, ticket) => {
+    const terms = query.toLowerCase().split(/\s+/).map((w) => w.replace(/"/g, '')).filter(Boolean).map((w) => foldWithMap(w).folded);
+    const found = ctx.user().notes.filter((note) => {
+      const text = foldWithMap(`${note.text || ''} ${(note.tags || []).map((t) => `#${t}`).join(' ')} ${note.quote || ''}`).folded;
+      return terms.every((t) => text.includes(t.replace(/^#/, '')));
+    });
+    const places = found.length ? await api.resolve(ctx.module().abbreviation, found.map((n) => n.start)).catch(() => []) : [];
+    if (ticket !== asked) return;
+    clear(results, found.map((note, i) => h('li', {},
+      h('button', { class: 'result', onclick: () => ctx.openRange(note.start, note.end) },
+        h('span', { class: 'result-ref' }, places[i] ? ctx.placeLabel(places[i]) : note.start.replace(/\./g, ' ')),
+        h('span', { class: 'result-text' }, markTerms(note.text || '', terms))))));
+    status.textContent = found.length ? `${found.length} ${found.length === 1 ? 'note' : 'notes'}` : 'No note has these words.';
+  };
+
   const run = async (append = false) => {
     const query = input.value.trim();
     if (!query) {
@@ -66,6 +142,15 @@ export function renderSearch(container, ctx, initial = '') {
     }
     if (append && more.disabled) return;
     const ticket = ++asked;
+    if (scope.value === 'library' || scope.value === 'notes') {
+      more.hidden = true;
+      withinLabel.hidden = true;
+      save.hidden = true;
+      last = query;
+      if (scope.value === 'notes') await runNotes(query, ticket);
+      else await runLibrary(query, ticket);
+      return;
+    }
     if (!append) offset = 0;
     more.disabled = true;
     const modules = scope.value === 'all' ? [] : [ctx.module().abbreviation];

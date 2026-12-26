@@ -178,7 +178,7 @@ struct ZipFiles(zip::ZipArchive<std::io::Cursor<Vec<u8>>>);
 
 impl Files for ZipFiles {
     fn read(&mut self, path: &str) -> Option<Vec<u8>> {
-        let name = self.0.file_names().find(|n| n.eq_ignore_ascii_case(path))?.to_string();
+        let name = self.0.file_names().filter_map(Result::ok).find(|n| n.eq_ignore_ascii_case(path))?.into_owned();
         let entry = self.0.by_name(&name).ok()?;
         if entry.size() > FILE_LIMIT {
             return None;
@@ -188,7 +188,7 @@ impl Files for ZipFiles {
         Some(data)
     }
     fn list(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.0.file_names().map(str::to_string).collect();
+        let mut names: Vec<String> = self.0.file_names().filter_map(Result::ok).map(|n| n.into_owned()).collect();
         names.sort();
         names
     }

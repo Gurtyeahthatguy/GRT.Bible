@@ -39,12 +39,19 @@ for path in bible_paths:
             if c > b['chapters']:
                 continue
             verses = [dict(verse=v, text=t, paragraph=bool(p)) for v, t, p in db.execute('select verse, text, paragraph from verses where book_id=? and chapter=? order by verse', (b['index'], c))]
+            if db.execute("select 1 from sqlite_master where name='red'").fetchone():
+                for v in verses:
+                    red = [[a, e] for a, e in db.execute('select start, end from red where book_id=? and chapter=? and verse=? order by start', (b['index'], c, v['verse']))]
+                    if red:
+                        v['red'] = red
             titles = [dict(chapter=c, verse=v, kind=k, text=t) for v, k, t in db.execute('select verse, kind, text from titles where book_id=? and chapter=?', (b['index'], c))]
             notes = [dict(chapter=c, verse=v, marker=m or '', text=t) for v, m, t in db.execute('select verse, marker, text from notes where book_id=? and chapter=?', (b['index'], c))]
             has_words = db.execute("select 1 from sqlite_master where name='words'").fetchone()
-            words = [dict(verse=v, position=p, text=t, lemma=l or '', strong=g or '', gloss=gl or '', xlit=x or '', features=f or '', parsing='', original=False)
-                     for v, p, t, l, g, gl, x, f in db.execute("""select w.verse, w.position, w.text, l.lemma, l.strong, l.gloss, l.xlit, m.features
-                        from words w left join lemmas l on l.id = w.lemma left join morphs m on m.id = w.morph
+            has_syntax = db.execute("select 1 from sqlite_master where name='syntax'").fetchone()
+            join = 'left join syntax x on x.book_id = w.book_id and x.chapter = w.chapter and x.verse = w.verse and x.position = w.position' if has_syntax else 'left join (select 0 as head, null as role) x on 0'
+            words = [dict(verse=v, position=p, text=t, lemma=l or '', strong=g or '', gloss=gl or '', xlit=x or '', features=f or '', parsing='', original=False, head=hd or 0, role=r or '')
+                     for v, p, t, l, g, gl, x, f, hd, r in db.execute(f"""select w.verse, w.position, w.text, l.lemma, l.strong, l.gloss, l.xlit, m.features, x.head, x.role
+                        from words w left join lemmas l on l.id = w.lemma left join morphs m on m.id = w.morph {join}
                         where w.book_id=? and w.chapter=? order by w.verse, w.position""", (b['index'], c))] if has_words else []
             chapters[f"{b['osis']}.{c}"] = dict(verses=verses, titles=titles, notes=notes, words=words)
     data.append(dict(meta=meta, books=books, chapters=chapters))

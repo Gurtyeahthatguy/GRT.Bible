@@ -53,3 +53,27 @@ jobs:
           name: grt-bible-linux
           path: target/release/grt-bible
           if-no-files-found: error
+
+  # Two builds of the same commit, in two target folders, must give the same binary.
+  reproducible:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev \
+            libayatana-appindicator3-dev libssl-dev patchelf
+
+      - name: Install
+        run: npm ci
+
+      - name: Build twice and compare
+        run: ./scripts/check-reproducible.sh "$RUNNER_TEMP/repro"

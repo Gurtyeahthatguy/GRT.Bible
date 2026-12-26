@@ -34,8 +34,8 @@ export function findPhrase(text, quote) {
   return [map[found], map[found + q.length - 1] + 1];
 }
 
-/** Wraps the quoted words of an element in a mark, across line breaks; returns whether they were found. */
-export function markPhrase(element, quote, className = 'note-phrase') {
+/** The text of an element as a selection reads it, with each text node and where it starts. */
+function textNodes(element) {
   const nodes = [];
   const walker = element.ownerDocument.createTreeWalker(element, 1 | 4);
   let text = '';
@@ -48,20 +48,38 @@ export function markPhrase(element, quote, className = 'note-phrase') {
     nodes.push({ node: n, start: text.length });
     text += n.nodeValue;
   }
-  const span = findPhrase(text, quote);
-  if (!span) return false;
-  const [from, to] = span;
+  return { text, nodes };
+}
+
+/** Wraps [from, to) of an element's text in marks of a class, across line breaks and earlier marks. */
+export function markRange(element, from, to, className, nodes = textNodes(element).nodes) {
   for (const { node, start } of nodes) {
     const end = start + node.nodeValue.length;
     if (end <= from || start >= to) continue;
-    const a = Math.max(from, start) - start;
-    const b = Math.min(to, end) - start;
     const range = element.ownerDocument.createRange();
-    range.setStart(node, a);
-    range.setEnd(node, b);
+    range.setStart(node, Math.max(from, start) - start);
+    range.setEnd(node, Math.min(to, end) - start);
     const mark = element.ownerDocument.createElement('mark');
     mark.className = className;
     range.surroundContents(mark);
   }
+}
+
+/** Wraps several ranges, the last first, so the earlier offsets still hold. */
+export function markRanges(element, ranges, className) {
+  for (const [from, to] of [...ranges].sort((a, b) => b[0] - a[0])) markRange(element, from, to, className);
+}
+
+/** The text of an element, as markRange counts it. */
+export function textOf(element) {
+  return textNodes(element).text;
+}
+
+/** Wraps the quoted words of an element in a mark, across line breaks; returns whether they were found. */
+export function markPhrase(element, quote, className = 'note-phrase') {
+  const { text, nodes } = textNodes(element);
+  const span = findPhrase(text, quote);
+  if (!span) return false;
+  markRange(element, span[0], span[1], className, nodes);
   return true;
 }

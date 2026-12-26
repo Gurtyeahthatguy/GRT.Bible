@@ -1,5 +1,8 @@
 /** Interface preferences and their limits. */
 
+import { normaliseFilters } from './filters.js';
+import { DYSLEXIA_FONTS } from './immersive.js';
+
 export const THEMES = [
   { id: 'system', label: 'System' },
   { id: 'light', label: 'Light' },
@@ -26,7 +29,17 @@ export const DEFAULTS = {
   library: { tab: 'passage', commentary: null, commentaries: [], dictionary: null, book: null },
   print: { paper: 'a4', size: 11, numbers: true, headings: true, editionNotes: false, myNotes: false },
   interlinear: false,
+  syntax: true,
+  redLetters: true,
+  summaries: true,
+  lineGuide: false,
+  continuous: true,
+  readingSpeed: 230,
+  readingFont: 'book',
+  verseImage: {},
+  filters: [],
   original: { greekAccents: true, hebrewPoints: true, hebrewAccents: true },
+  prayerLanguage: null,
 };
 
 export const PAPERS = {
@@ -62,9 +75,9 @@ export function normalise(raw = {}) {
   }
   if (raw.videos === true || raw.videos === false) s.videos = raw.videos;
   if (typeof raw.panel === 'string' || raw.panel === null) s.panel = raw.panel ?? null;
-  if (raw.searchScope === 'module' || raw.searchScope === 'all') s.searchScope = raw.searchScope;
+  if (['module', 'all', 'library', 'notes'].includes(raw.searchScope)) s.searchScope = raw.searchScope;
   if (raw.library && typeof raw.library === 'object') {
-    if (['passage', 'word', 'dictionary', 'books', 'installed'].includes(raw.library.tab)) s.library.tab = raw.library.tab;
+    if (['passage', 'word', 'dictionary', 'books', 'synopsis', 'people', 'map', 'timeline', 'installed'].includes(raw.library.tab)) s.library.tab = raw.library.tab;
     for (const key of ['commentary', 'dictionary', 'book']) {
       if (typeof raw.library[key] === 'string') s.library[key] = raw.library[key];
     }
@@ -78,11 +91,24 @@ export function normalise(raw = {}) {
     }
   }
   if (typeof raw.interlinear === 'boolean') s.interlinear = raw.interlinear;
+  if (typeof raw.syntax === 'boolean') s.syntax = raw.syntax;
+  if (typeof raw.redLetters === 'boolean') s.redLetters = raw.redLetters;
+  if (typeof raw.summaries === 'boolean') s.summaries = raw.summaries;
+  if (typeof raw.lineGuide === 'boolean') s.lineGuide = raw.lineGuide;
+  if (typeof raw.continuous === 'boolean') s.continuous = raw.continuous;
+  if (Number.isFinite(raw.readingSpeed)) s.readingSpeed = Math.min(600, Math.max(80, Math.round(raw.readingSpeed)));
+  if (['book', 'dyslexia'].includes(raw.readingFont)) s.readingFont = raw.readingFont;
+  if (raw.verseImage && typeof raw.verseImage === 'object') {
+    const v = raw.verseImage;
+    s.verseImage = Object.fromEntries(['background', 'font', 'shape'].filter((k) => typeof v[k] === 'string' && /^[a-z]+$/.test(v[k])).map((k) => [k, v[k]]));
+  }
+  s.filters = normaliseFilters(raw.filters);
   if (raw.original && typeof raw.original === 'object') {
     for (const key of ['greekAccents', 'hebrewPoints', 'hebrewAccents']) {
       if (typeof raw.original[key] === 'boolean') s.original[key] = raw.original[key];
     }
   }
+  if (['la', 'en', 'it'].includes(raw.prayerLanguage)) s.prayerLanguage = raw.prayerLanguage;
   return s;
 }
 
@@ -91,6 +117,8 @@ export function applyAppearance(settings, root = document.documentElement) {
   else root.setAttribute('data-theme', settings.theme);
   root.style.setProperty('--reading-size', `${settings.fontSize}px`);
   root.style.setProperty('--reading-width', `${settings.lineWidth}ch`);
+  if (settings.readingFont === 'dyslexia') root.style.setProperty('--reading-font', DYSLEXIA_FONTS);
+  else root.style.removeProperty('--reading-font');
   paintSystemBars(root);
 }
 

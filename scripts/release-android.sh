@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds and signs the Android package and attaches it to a published release.
-# The signing key never leaves this machine, so the release workflow cannot do it.
+# Builds and signs the Android package, attaches it and the Fathers packs to a published release, and signs SHA256SUMS.
+# The signing keys never leave this machine, so the release workflow cannot do it.
 #
 #   ./scripts/release-android.sh v0.2.0
 set -euo pipefail
@@ -23,9 +23,25 @@ trap 'rm -rf "$OUT"' EXIT
 cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "$OUT/$NAME"
 gh release upload "$TAG" "$OUT/$NAME" --clobber
 
+# The Fathers complete are too big for the repository, so they go up from here.
+FATHERS=(packs/ANF.grtb packs/NPNF1.grtb packs/NPNF2.grtb)
+for pack in "${FATHERS[@]}"; do
+  [[ -f "$pack" ]] || { echo "Missing $pack: build it with scripts/build-books.py first." >&2; exit 2; }
+  python3 -I -c 'import sqlite3, sys; v = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True).execute("SELECT value FROM meta WHERE key = ?", ("signature",)).fetchone(); sys.exit(0 if v and v[0].startswith("ed25519 4f4d552e5af3eacd") else 1)' "$pack" \
+    || { echo "$pack is not signed with the pack key." >&2; exit 2; }
+done
+gh release upload "$TAG" "${FATHERS[@]}" --clobber
+
 # The release notes promise SHA256SUMS covers every file, the APK included.
 gh release download "$TAG" --pattern SHA256SUMS --dir "$OUT"
-grep -v "  $NAME\$" "$OUT/SHA256SUMS" > "$OUT/sums" || true
+grep -v -E "  ($NAME|ANF.grtb|NPNF1.grtb|NPNF2.grtb)\$" "$OUT/SHA256SUMS" > "$OUT/sums" || true
+(cd packs && sha256sum ANF.grtb NPNF1.grtb NPNF2.grtb) >> "$OUT/sums"
 (cd "$OUT" && sha256sum "$NAME" >> sums && mv sums SHA256SUMS && sha256sum -c SHA256SUMS --ignore-missing)
-gh release upload "$TAG" "$OUT/SHA256SUMS" --clobber
+
+# The sums are signed with the pack key, which also stays on this machine; release-key.pem checks them.
+KEY="${GRT_PACK_KEY:-$HOME/.config/grt/pack-signing.key}"
+[[ -f "$KEY" ]] || { echo "No pack key at $KEY: SHA256SUMS would go out unsigned." >&2; exit 2; }
+cargo run -q --release -p grtb-convert -- sign-file "$OUT/SHA256SUMS" --key "$KEY"
+openssl pkeyutl -verify -pubin -inkey release-key.pem -rawin -in "$OUT/SHA256SUMS" -sigfile "$OUT/SHA256SUMS.sig"
+gh release upload "$TAG" "$OUT/SHA256SUMS" "$OUT/SHA256SUMS.sig" --clobber
 echo "Attached $NAME to $TAG."

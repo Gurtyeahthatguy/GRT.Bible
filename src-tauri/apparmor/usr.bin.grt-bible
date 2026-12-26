@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # AppArmor profile for grt-bible.
-abi <abi/3.0>,
+abi <abi/4.0>,
 
 include <tunables/global>
 
@@ -26,19 +26,29 @@ profile grt-bible /usr/bin/grt-bible {
   /usr/share/icons/{,**} r,
   /usr/share/mime/{,**} r,
   /usr/share/glib-2.0/schemas/{,*} r,
+  /etc/gtk-3.0/settings.ini r,
+  owner @{HOME}/.config/dconf/user r,
+  /var/lib/snapd/desktop/icons/{,**} r,
+  /usr/share/glycin-loaders/{,**} r,
+  / r,
 
   /usr/libexec/webkit2gtk-4.1/* ix,
   /usr/lib/@{multiarch}/webkit2gtk-4.1/** mr,
   /usr/lib/@{multiarch}/webkit2gtk-4.1/WebKit*Process ix,
 
   /usr/share/glvnd/egl_vendor.d/{,*} r,
+  /usr/share/egl/egl_external_platform.d/{,*} r,
+  /usr/share/nvidia/{,**} r,
   /etc/glvnd/egl_vendor.d/{,*} r,
   @{PROC}/zoneinfo r,
   @{PROC}/sys/vm/mmap_min_addr r,
   owner @{HOME}/.cache/mesa_shader_cache{,_db}/{,**} rwk,
   /sys/devices/virtual/dmi/id/chassis_type r,
   /sys/firmware/acpi/pm_profile r,
-  /usr/bin/bwrap ix,
+  # Glycin decodes every image, icons included, in a bwrap sandbox of its own.
+  /usr/bin/bwrap Cx -> bwrap,
+  unix (send, receive) type=stream peer=(label=grt-bible//bwrap),
+  signal (send) set=(kill, term) peer=grt-bible//bwrap,
 
   owner @{HOME}/.local/ w,
   owner @{HOME}/.local/share/ w,
@@ -75,6 +85,19 @@ profile grt-bible /usr/bin/grt-bible {
        peer=(name=org.freedesktop.DBus),
   owner /run/user/@{uid}/doc/{,**} rw,
 
+  # Screen readers reach the program through the accessibility bus.
+  include <abstractions/dbus-accessibility-strict>
+  dbus send bus=session path=/org/a11y/bus
+       interface=org.a11y.Bus member=GetAddress
+       peer=(name=org.a11y.Bus),
+  dbus (send, receive) bus=accessibility,
+  dbus bind bus=accessibility name=org.webkit.*,
+  dbus send bus=session path=/org/gtk/Settings
+       interface=org.freedesktop.DBus.Properties member=GetAll,
+  # GVFS metadata and the shell's menu queries: not needed, refused quietly.
+  deny dbus send bus=session path=/org/gtk/vfs/**,
+  deny dbus receive bus=session path=/org/gtk/Application/**,
+
   include <abstractions/cups-client>
   /usr/lib/@{multiarch}/gtk-3.0/3.0.0/printbackends/{,*.so} mr,
   /etc/papersize r,
@@ -87,7 +110,11 @@ profile grt-bible /usr/bin/grt-bible {
   /sys/devices/system/cpu/{,**} r,
   /sys/fs/cgroup/** r,
 
-  @{PROC}/@{pid}/{cmdline,stat,statm,status,maps,mountinfo,cgroup} r,
+  @{PROC}/@{pid}/{cmdline,comm,stat,statm,status,maps,mountinfo,cgroup} r,
+  # The protections page reads its own label and counts its internet sockets.
+  @{PROC}/@{pid}/attr/{current,apparmor/current} r,
+  @{PROC}/@{pid}/fd/ r,
+  @{PROC}/@{pid}/net/{tcp,tcp6,udp,udp6} r,
   @{PROC}/sys/kernel/random/boot_id r,
   @{PROC}/sys/vm/overcommit_memory r,
   owner /run/user/@{uid}/{,**} rw,
@@ -101,4 +128,40 @@ profile grt-bible /usr/bin/grt-bible {
   # GTK asks for udmabuf to share buffers with the GPU and does without it.
   # Refused, and not logged: a denial nobody acts on hides the ones that matter.
   deny /dev/udmabuf rw,
+  # GTK's event sounds: the theme is read, the cache in the home is refused quietly.
+  /usr/share/sounds/{,**} r,
+  deny owner @{HOME}/.cache/event-sound-cache.tdb.* rwk,
+
+  # The sandbox only: a namespace of its own, mounts inside it, netlink for
+  # its own loopback. The internet stays refused.
+  profile bwrap flags=(attach_disconnected) {
+    include <abstractions/base>
+    userns,
+    capability sys_admin,
+    capability sys_ptrace,
+    capability setpcap,
+    capability net_admin,
+    network netlink raw,
+    deny network inet,
+    deny network inet6,
+    mount,
+    remount,
+    umount,
+    pivot_root,
+    unix,
+    /usr/bin/bwrap mr,
+    /usr/{,**} r,
+    /usr/libexec/glycin-loaders/*/glycin-* ix,
+    /usr/bin/{,gnu}true ix,
+    signal (receive) set=(kill, term) peer=grt-bible,
+    / r,
+    /etc/ld.so.cache r,
+    @{PROC}/sys/kernel/overflow{u,g}id r,
+    @{PROC}/sys/user/max_user_namespaces r,
+    @{PROC}/sys/kernel/seccomp/actions_avail r,
+    owner @{PROC}/@{pid}/{uid_map,gid_map,setgroups} rw,
+    owner @{PROC}/@{pid}/{fd/,cgroup,mountinfo} r,
+    owner /newroot/{,**} w,
+    owner /tmp/{new,old}root/ w,
+  }
 }

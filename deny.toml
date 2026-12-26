@@ -1,0 +1,42 @@
+# What cargo-deny accepts in GRT Bible's Rust dependencies; CI runs it on every push and before every release.
+
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-linux-android", "x86_64-linux-android"]
+
+[advisories]
+# Every known vulnerability fails. The exceptions are crates Tauri's GTK 3 and D-Bus stack brings in; each says why it stays.
+version = 2
+yanked = "deny"
+ignore = [
+  { id = "RUSTSEC-2024-0429", reason = "glib 0.18 VariantStrIter is never called; glib 0.20 needs GTK 4, which Tauri 2 does not use" },
+  { id = "RUSTSEC-2024-0370", reason = "proc-macro-error runs only at build time, inside glib-macros of the GTK 3 bindings" },
+  { id = "RUSTSEC-2025-0075", reason = "unic-char-range, from urlpattern in tauri-utils, reads Unicode tables only" },
+  { id = "RUSTSEC-2025-0080", reason = "unic-common, from urlpattern in tauri-utils" },
+  { id = "RUSTSEC-2025-0081", reason = "unic-char-property, from urlpattern in tauri-utils" },
+  { id = "RUSTSEC-2025-0098", reason = "unic-ucd-version, from urlpattern in tauri-utils" },
+  { id = "RUSTSEC-2025-0100", reason = "unic-ucd-ident, from urlpattern in tauri-utils" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant, from zbus in tauri-plugin-opener, which asks the desktop to open a link" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names, from zbus in tauri-plugin-opener" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, from zbus in tauri-plugin-opener" },
+  # The fix is curve25519-dalek 5, which ed25519-dalek 2 cannot take; 4.1.3 builds the AVX-512 backend only on nightly Rust.
+  { id = "RUSTSEC-2026-0620", reason = "the AVX-512 backend of curve25519-dalek 4 exists only on nightly; GRT Bible builds on stable" },
+]
+
+[licenses]
+version = 2
+# Licences that let GRT Bible stay MIT; MPL-2.0 is file by file.
+allow = [
+  "MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-3-Clause", "0BSD",
+  "CC0-1.0", "Unlicense", "Zlib", "Unicode-3.0", "MPL-2.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+# Crates come from crates.io only, never from a git repository.
+unknown-registry = "deny"
+unknown-git = "deny"

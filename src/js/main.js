@@ -16,7 +16,17 @@ import { compareOsis, formatReference, splitOsis } from './reference.js';
 import { renderSearch } from './search.js';
 import { applyAppearance, HIGHLIGHT_COLORS, normalise } from './settings.js';
 import { renderStudy, STUDY_TABS } from './study.js';
+import { dayOf, logChapter } from './stats.js';
+import { openSection } from './prayer.js';
+import { feedWidget } from './widget.js';
+import { colourSearches, wantsWords } from './filters.js';
+import { memorise } from './review.js';
+import { setupImmersive } from './immersive.js';
+import { openVerseImage } from './verse-image.js';
 import { anchorsByVerse, renderVideos } from './videos.js';
+
+/** Immersive reading, set up when the interface is bound. */
+let immersive = null;
 
 const HISTORY_LIMIT = 100;
 
@@ -68,6 +78,9 @@ export function normaliseUser(raw) {
     saved_searches: Array.isArray(user.saved_searches) ? user.saved_searches : [],
     plans: Array.isArray(user.plans) ? user.plans.filter((p) => p && typeof p.plan === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.start))
       .map((p) => ({ plan: p.plan, start: p.start, done: Array.isArray(p.done) ? p.done.filter(Number.isInteger) : [] })) : [],
+    journal: Array.isArray(user.journal) ? user.journal.filter((j) => j && typeof j.id === 'string') : [],
+    cards: Array.isArray(user.cards) ? user.cards.filter((c) => c && typeof c.id === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c.due)) : [],
+    days: Array.isArray(user.days) ? user.days.filter((d) => d && /^\d{4}-\d{2}-\d{2}$/.test(d.day)).map((d) => ({ ...d, chapters: Array.isArray(d.chapters) ? d.chapters : [] })) : [],
   };
 }
 
@@ -111,12 +124,44 @@ function setSetting(key, value) {
   state.settings = normalise({ ...before, [key]: value });
   applyAppearance(state.settings);
   saveSettingsSoon();
-  if (['layout', 'verseNumbers', 'titles', 'sourceNotes', 'original'].includes(key)) render();
+  if (['layout', 'verseNumbers', 'titles', 'sourceNotes', 'original', 'syntax', 'redLetters'].includes(key)) render();
+  if (key === 'summaries' && state.data) openPlace(state.module, state.book, state.chapter);
+  if (key === 'filters') refilter();
   if (key === 'videos') {
     $('#btn-videos').hidden = state.settings.videos !== true;
     if (!state.settings.videos && state.panel === 'videos') hidePanel();
     render();
   }
+}
+
+/** Martini's summary of the same chapter, for a translation that has none of its own. */
+async function borrowedSummary(info, data) {
+  const lender = moduleInfo('MAR');
+  if (!state.settings.summaries || !lender || info.abbreviation === lender.abbreviation) return null;
+  if (data.titles.some((t) => t.kind === 'summary') || !data.verses.length) return null;
+  try {
+    const [place] = await api.resolve(lender.abbreviation, [data.verses[0].canon]);
+    if (!place) return null;
+    const other = await api.chapter(lender.abbreviation, place.book, place.chapter);
+    const text = other.titles.filter((t) => t.kind === 'summary').map((t) => t.text).join(' ');
+    return text ? { text, module: lender.abbreviation, language: lender.language, label: `${bookName(lender, place.book)} ${place.chapter}` } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Draws the chapter again under the new filters, loading its words if a filter needs them. */
+async function refilter() {
+  const info = moduleInfo();
+  if (!state.data || !info) return;
+  const at = state.data;
+  const words = !state.words && !state.parallel && info.words && wantsWords(state.settings)
+    ? await api.chapterWords(info.abbreviation, state.book, state.chapter).catch(() => null)
+    : null;
+  // Another chapter opened meanwhile brought its own words.
+  if (state.data !== at) return;
+  state.filterWords = words;
+  render();
 }
 
 // Reading position
@@ -129,6 +174,7 @@ function visit(ref) {
   });
   history.unshift({ module: state.module, ref, offset: 0 });
   state.user.reading.history = history.slice(0, HISTORY_LIMIT);
+  logChapter(state.user.days, dayOf(), `${book}.${chapter}`);
 }
 
 function topVerse() {
@@ -200,13 +246,17 @@ async function openPlace(module, book, chapter, verse = null, verseEnd = null, {
     }
   }
   let words = null;
+  let filterWords = null;
   if (state.settings.interlinear && info.words && !parallel) {
     try {
       words = await api.chapterWords(info.abbreviation, data.book, data.chapter);
     } catch (error) {
       toast(String(error), 5000);
     }
+  } else if (info.words && !parallel && wantsWords(state.settings)) {
+    filterWords = await api.chapterWords(info.abbreviation, data.book, data.chapter).catch(() => null);
   }
+  const summary = parallel ? null : await borrowedSummary(info, data);
   if (ticket !== opening) return;
   state.module = info.abbreviation;
   state.book = data.book;
@@ -214,6 +264,8 @@ async function openPlace(module, book, chapter, verse = null, verseEnd = null, {
   state.data = data;
   state.parallel = parallel;
   state.words = words;
+  state.filterWords = filterWords;
+  state.summary = summary;
   if (state.settings.module !== info.abbreviation) setSetting('module', info.abbreviation);
   state.selection = [];
   state.anchor = null;
@@ -267,11 +319,24 @@ function render() {
       user: state.user,
       videos: state.settings.videos ? chapterVideoIds() : [],
       anchors: state.settings.videos ? anchorsByVerse(state.user.video_anchors, state.data.verses) : new Map(),
+      words: state.filterWords,
+      summary: state.summary,
     });
+  }
+  const head = content.querySelector?.('.chapter-head');
+  if (head) {
+    head.append(h('button', { type: 'button', class: 'quiet immersive-toggle', 'aria-label': 'Immersive reading', title: 'Immersive reading (F11)', onclick: () => immersive.toggle() }, '⛶'));
+  }
+  const next = state.data.next;
+  if (next && !state.words && !state.parallel) {
+    content.append(h('nav', { class: 'chapter-next', 'aria-label': 'Next chapter' },
+      h('button', { type: 'button', class: 'link', onclick: () => goRelative('next') }, `${bookName(info, next.book)} ${next.chapter} ›`)));
   }
   clear(reader, content);
   reader.scrollTop = scroll;
   showSelection();
+  immersive?.refresh();
+  if (!state.words && !state.parallel) colourSearches(content, ctx, info, state.book, state.chapter).catch(() => {});
 }
 
 function updateToolbar() {
@@ -400,6 +465,10 @@ function moveSelection(key, stretch) {
   showSelection();
   const verse = state.selection[key === 'ArrowUp' ? 0 : state.selection.length - 1];
   $(`#reader .verse[data-verse="${verse}"]`)?.scrollIntoView?.({ block: 'nearest' });
+  // A screen reader hears the selection, since the text itself does not take the focus.
+  const said = (state.data.verses.find((v) => v.verse === verse)?.text || '').replace(/\n/g, ' ');
+  const announce = $('#announce');
+  if (announce) announce.textContent = `${selectionLabel()} selected. ${stretch ? '' : said}`.trim();
   return true;
 }
 
@@ -469,6 +538,15 @@ function showSelection() {
       },
     }, bookmarked ? 'Bookmarked' : 'Bookmark'),
     h('button', {
+      title: 'Learn these verses by heart, with a review that comes back as you need it',
+      onclick: () => {
+        const added = memorise(state.user, first.canon, last.canonEnd);
+        if (added) saveUserSoon();
+        toast(added ? 'Added to Study › Review.' : 'Already in Study › Review.');
+        if (state.panel === 'study') refreshPanel();
+      },
+    }, 'Memorise'),
+    h('button', {
       title: 'Cross-references and commentary on these verses',
       onclick: () => {
         state.libraryTab = 'passage';
@@ -476,6 +554,16 @@ function showSelection() {
       },
     }, 'References'),
     h('button', { title: 'Print these verses', onclick: () => print('selection') }, 'Print'),
+    h('button', {
+      title: 'A picture of these verses, to save as PNG',
+      onclick: () => openVerseImage({
+        text: phrase || verses.map((v) => v.text).join(' ').replace(/\n/g, ' '),
+        reference: `${selectionLabel(verses)} (${state.module})`,
+        rtl: moduleInfo()?.direction === 'rtl',
+        lastChoice: state.settings.verseImage,
+        remember: (choice) => setSetting('verseImage', choice),
+      }),
+    }, 'Picture'),
     h('button', { class: 'quiet', 'aria-label': 'Clear selection', onclick: clearSelection }, 'Close'));
   bar.hidden = false;
 }
@@ -614,7 +702,8 @@ function layerOpen() {
 }
 
 function closeTopLayer() {
-  if (printPreviewOpen()) closePrint();
+  if (!layerOpen() && immersive?.active()) immersive.toggle(false);
+  else if (printPreviewOpen()) closePrint();
   else if (isOpen()) closeOverlay();
   else if (state.selection.length) clearSelection();
   else if (state.panel) hidePanel();
@@ -697,10 +786,17 @@ const refreshLibrarySoon = () => {
 const refreshPanelSoon = debounce(() => refreshPanel(), 250);
 
 function hidePanel() {
+  const kind = state.panel;
+  const hadFocus = $('#panel').contains(document.activeElement);
   state.panel = null;
   if (state.settings.panel !== null) setSetting('panel', null);
   $('#panel').hidden = true;
+  $('#reader').inert = false;
+  $('header.toolbar').inert = false;
   for (const [id] of PANEL_BUTTONS) $(id).setAttribute('aria-pressed', 'false');
+  // The focus was in the panel, which is gone: it goes back to the button that opened it.
+  const opener = PANEL_BUTTONS.find(([, k]) => k === kind);
+  if (hadFocus) $(opener ? opener[0] : '#reader').focus();
 }
 
 function togglePanel(kind, options) {
@@ -755,6 +851,16 @@ const ctx = {
     return verses.length ? { start: verses[0].canon, end: verses[verses.length - 1].canonEnd, label: selectionLabel(verses) } : null;
   },
   openRange: (start, end) => openRange(start, end),
+  openEntry: (module, key, id = null) => {
+    state.libraryTab = state.all.find((m) => m.abbreviation === module)?.kind === 'book' ? 'books' : 'dictionary';
+    showPanel('library', { module, key, id });
+  },
+  openStudy: (tab, section = null) => {
+    state.studyTab = tab;
+    if (section) openSection(section);
+    closeOverlay();
+    showPanel('study');
+  },
   openLibrary: (tab, options) => {
     state.libraryTab = tab;
     closeOverlay();
@@ -823,18 +929,15 @@ const libraryCtx = {
   bookName: (osis) => bookName(moduleInfo(), osis),
   hasSelection: () => state.selection.length > 0,
   refreshLibrary: () => refreshLibrarySoon(),
-  openEntry: (module, key) => {
-    state.libraryTab = 'dictionary';
-    showPanel('library', { module, key });
-  },
 };
 
-async function describeNotes() {
-  const sorted = [...state.user.notes].sort((a, b) => compareOsis(a.start, b.start));
-  if (!sorted.length) return [];
+/** Names for the verses the notes and the lectio journal start at, as the current translation numbers them. */
+async function verseLabels() {
+  const refs = [...new Set([...state.user.notes.map((n) => n.start), ...state.user.journal.map((e) => e.start)].filter(Boolean))];
   const module = moduleInfo();
-  const [places, texts] = await Promise.all([api.resolve(module.abbreviation, sorted.map((n) => n.start)), api.verseTexts(module.abbreviation, sorted.map((n) => n.start))]);
-  return sorted.map((note, i) => ({ note, text: texts[i], label: places[i] ? ctx.placeLabel(places[i]) : note.start }));
+  const places = refs.length ? await api.resolve(module.abbreviation, refs) : [];
+  const names = new Map(refs.map((r, i) => [r, places[i] ? ctx.placeLabel(places[i]) : r]));
+  return (osis) => names.get(osis) || osis;
 }
 
 function print(initial = null) {
@@ -855,7 +958,7 @@ function print(initial = null) {
     modules: parallelModules,
     bookNames: parallelModules ? parallelModules.map((m) => bookName(m, state.book)) : null,
     label: (first, last) => formatReference(info.language, state.book, state.chapter, first, state.chapter, last, own?.abbrev),
-    describeNotes,
+    verseLabels,
     sheet: () => {
       const verses = selectedVerses();
       const all = state.data.verses;
@@ -895,6 +998,7 @@ function palette() {
 }
 
 function bind() {
+  immersive = setupImmersive({ reader: $('#reader'), settings: () => state.settings, data: () => state.data, module: () => moduleInfo(), next: () => goRelative('next') });
   $('#btn-prev').addEventListener('click', () => goRelative('prev'));
   $('#btn-next').addEventListener('click', () => goRelative('next'));
   $('#btn-location').addEventListener('click', () =>
@@ -969,6 +1073,7 @@ function bind() {
         gloss: word.dataset.gloss || '',
         form: word.querySelector('.w-text')?.textContent || '',
         parsing: word.dataset.parsing || '',
+        short: word.querySelector('.w-morph')?.textContent.trim() || '',
         canon: verse?.dataset.canon,
       });
       return;
@@ -1032,6 +1137,11 @@ function bind() {
       closeTopLayer();
       return;
     }
+    if (event.key === 'F11') {
+      event.preventDefault();
+      immersive.toggle();
+      return;
+    }
     if (ctrl && key === 'k') {
       event.preventDefault();
       if (!isOpen() && !printPreviewOpen()) palette();
@@ -1061,6 +1171,10 @@ function bind() {
       return;
     }
     if (typing || ctrl || event.altKey) return;
+    if (!event.target.closest?.('button, a, summary') && immersive.key(event)) {
+      event.preventDefault();
+      return;
+    }
     // In the text, the arrow keys move the selection by a verse and Shift stretches it; Enter selects the verse at the top.
     const inReader = event.target === document.body || event.target.closest?.('#reader');
     if (inReader && !event.target.closest?.('button') && (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter')) {
@@ -1080,8 +1194,19 @@ function bind() {
     saveSettingsSoon.flush();
   });
 
-  const layers = new MutationObserver(syncBackButton);
+  // On a phone the panel covers the text and the toolbar, so a screen reader must not read them behind it.
+  const narrow = window.matchMedia?.('(max-width: 640px)');
+  const syncCovered = () => {
+    const covered = !$('#panel').hidden && Boolean(narrow?.matches);
+    $('#reader').inert = covered;
+    $('header.toolbar').inert = covered;
+  };
+  const layers = new MutationObserver(() => {
+    syncBackButton();
+    syncCovered();
+  });
   for (const id of ['#overlay', '#selection-bar', '#panel']) layers.observe($(id), { attributes: true, attributeFilter: ['hidden'] });
+  narrow?.addEventListener?.('change', syncCovered);
   window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', () => applyAppearance(state.settings));
 }
 
@@ -1132,6 +1257,8 @@ export async function boot() {
   if (state.settings.videos === null) askAboutVideos(ctx);
   const panel = state.settings.panel;
   if (panel === 'study' || panel === 'search' || panel === 'library' || (panel === 'videos' && state.settings.videos)) showPanel(panel);
+  // The home-screen widget gets its days once the page is drawn.
+  setTimeout(() => feedWidget(ctx).catch(() => {}), 2000);
 }
 
 if (typeof window !== 'undefined' && window.__TAURI__ && !window.__GRT_TEST__) {

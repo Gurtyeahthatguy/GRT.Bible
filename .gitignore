@@ -7,3 +7,8 @@ src-tauri/gen/schemas/
 *.rpm
 *.apk
 __pycache__/
+
+# The Fathers complete (119 MB) go to the release only; scripts/release-android.sh attaches them.
+packs/ANF.grtb
+packs/NPNF1.grtb
+packs/NPNF2.grtb

@@ -1,6 +1,6 @@
 //! USFM to verses, headings and notes.
 
-use crate::module::{BookContent, NoteRow, TitleRow, VerseRow};
+use crate::module::{BookContent, NoteRow, RedRow, TitleRow, VerseRow};
 
 #[derive(Debug, Clone, Default)]
 pub struct UsfmBook {
@@ -11,6 +11,9 @@ pub struct UsfmBook {
 
 const NOTE_OPEN: char = '\u{E000}';
 const NOTE_CLOSE: char = '\u{E001}';
+/// Where the words of Jesus open and close while the verse is read; taken out once its spaces are settled.
+const RED_OPEN: char = '\u{E002}';
+const RED_CLOSE: char = '\u{E003}';
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -107,6 +110,41 @@ fn tidy_space(text: &str) -> String {
     out
 }
 
+/// The same as `tidy_space`, with where each character that is kept lands in the result.
+fn tidy_space_mapped(text: &str) -> (String, Vec<u32>) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut at = vec![0u32; chars.len()];
+    let mut out = String::with_capacity(text.len());
+    let mut n = 0u32;
+    let mut start = 0;
+    while start <= chars.len() {
+        let end = chars[start..].iter().position(|&c| c == '\n').map_or(chars.len(), |p| start + p);
+        let (mut began, mut gap) = (false, false);
+        for j in start..end {
+            if chars[j].is_whitespace() {
+                gap = began;
+                continue;
+            }
+            if !began {
+                if !out.is_empty() {
+                    out.push('\n');
+                    n += 1;
+                }
+                began = true;
+            } else if gap {
+                out.push(' ');
+                n += 1;
+            }
+            gap = false;
+            at[j] = n;
+            out.push(chars[j]);
+            n += 1;
+        }
+        start = end + 1;
+    }
+    (out, at)
+}
+
 /// A footnote body: the caller and the reference go, the rest stays as plain text.
 fn note_text(body: &str) -> (String, String) {
     let body = strip_attributes(body);
@@ -177,6 +215,45 @@ fn split_markers(text: &str) -> Vec<Piece<'_>> {
     out
 }
 
+/// The text without the red markers, and the stretches they enclosed, in characters, trimmed of spaces.
+fn take_red(marked: &str) -> (String, Vec<(u32, u32)>) {
+    let mut text = String::with_capacity(marked.len());
+    let mut spans = Vec::new();
+    let mut open: Option<u32> = None;
+    let mut count = 0u32;
+    for c in marked.chars() {
+        match c {
+            RED_OPEN => open = open.or(Some(count)),
+            RED_CLOSE => {
+                if let Some(start) = open.take() {
+                    spans.push((start, count));
+                }
+            }
+            _ => {
+                text.push(c);
+                count += 1;
+            }
+        }
+    }
+    if let Some(start) = open {
+        spans.push((start, count));
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let spans = spans
+        .into_iter()
+        .filter_map(|(mut a, mut b)| {
+            while a < b && chars[a as usize].is_whitespace() {
+                a += 1;
+            }
+            while b > a && chars[b as usize - 1].is_whitespace() {
+                b -= 1;
+            }
+            (a < b).then_some((a, b))
+        })
+        .collect();
+    (text, spans)
+}
+
 fn flush_title(title: &mut Option<(&'static str, String)>, pending: &mut Vec<(String, String)>) {
     if let Some((kind, text)) = title.take() {
         let text = tidy_space(&text.replace('\n', " "));
@@ -210,6 +287,12 @@ pub fn parse(source: &str) -> Result<UsfmBook, String> {
                     continue;
                 }
                 let kind = classify(&name);
+                if name == "wj" && matches!(mode, Kind::Character) && title.is_none() {
+                    if let Some(i) = current {
+                        book.content.verses[i].text.push(if closing { RED_CLOSE } else { RED_OPEN });
+                    }
+                    continue;
+                }
                 if closing {
                     if matches!(kind, Kind::Skip) {
                         mode = Kind::Character;
@@ -349,7 +432,10 @@ pub fn parse(source: &str) -> Result<UsfmBook, String> {
     }
     flush_title(&mut title, &mut pending_titles);
     for verse in &mut book.content.verses {
-        verse.text = tidy_space(&verse.text);
+        let (raw, red) = take_red(&verse.text);
+        let (text, at) = tidy_space_mapped(&raw);
+        verse.text = text;
+        book.content.red.extend(red.into_iter().map(|(a, b)| RedRow { chapter: verse.chapter, verse: verse.verse, start: at[a as usize], end: at[b as usize - 1] + 1 }));
     }
     if book.code.is_empty() {
         return Err("no \\id line".into());
@@ -378,6 +464,30 @@ mod tests {
 \p
 \v 3 But you, Yahweh, are a shield around me.
 "#;
+
+    #[test]
+    fn words_of_jesus_are_kept_apart_from_the_text() {
+        let source = "\\id JHN\n\\c 1\n\\p\n\\v 38 Jesus said to them, \\wj “\\+w What|strong=\"G5101\"\\+w* \\+w are|strong=\"G3588\"\\+w* you looking for?”\\wj*\n\\v 39 He said, \\wj “Come.”\\wj* So they came.\n";
+        let book = parse(source).unwrap();
+        let v = &book.content.verses;
+        assert_eq!(v[0].text, "Jesus said to them, “What are you looking for?”");
+        assert!(!v[0].text.contains(RED_OPEN) && !v[1].text.contains(RED_CLOSE));
+        let red = &book.content.red;
+        assert_eq!(red.len(), 2);
+        let words = |i: usize| -> String { v[i].text.chars().skip(red[i].start as usize).take((red[i].end - red[i].start) as usize).collect() };
+        assert_eq!(words(0), "“What are you looking for?”");
+        assert_eq!((red[1].verse, words(1).as_str()), (39, "“Come.”"));
+    }
+
+    #[test]
+    fn the_mapped_tidy_matches_the_plain_one() {
+        for text in ["  a  b \n\n c\t d  ", "x", "", "\n", "Blessed are the poor in spirit, \n for theirs", "a\u{a0} b"] {
+            assert_eq!(tidy_space_mapped(text).0, tidy_space(text), "{text:?}");
+        }
+        let (out, at) = tidy_space_mapped("  ab  \n cd");
+        assert_eq!(out, "ab\ncd");
+        assert_eq!((at[2], at[3], at[8], at[9]), (0, 1, 3, 4));
+    }
 
     #[test]
     fn verses_lines_and_headings() {

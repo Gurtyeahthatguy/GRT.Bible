@@ -16,7 +16,7 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
-    "jsdom": "^25",
-    "vitest": "^2"
+    "jsdom": "^31.0.0",
+    "vitest": "^5.1.0"
   }
 }
