@@ -178,6 +178,11 @@ jobs:
             echo "The three packs of the Fathers complete (ANF, NPNF1, NPNF2) are"
             echo "attached with the Android package, a little after the rest."
             echo
+            echo "Sirach, Tobit and Judith are now numbered verse by verse across the"
+            echo "translations: notes and highlights saved in them from VUL, MAR or"
+            echo "DRA by a version before 1.0 may move by a few verses. HAYDOCK,"
+            echo "CATECHISM and SAINTS changed with them: install them again."
+            echo
             echo "The translations are inside every package. GRT Bible reads"
             echo "them offline; the only thing that touches the network is a"
             echo "video link, which opens in your browser. The channels"
