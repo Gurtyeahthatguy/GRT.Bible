@@ -98,6 +98,39 @@ pub fn stamp(old: &UserData, new: &mut UserData, now: u64) {
     new.removed = removed;
 }
 
+fn revive_list<T: Item>(items: &mut [T], removed: &mut Vec<Removed>, now: u64) {
+    for item in items {
+        let key = item.key();
+        if deleted_at(removed, T::KIND, &key).is_some_and(|at| at >= item.modified()) {
+            item.set_modified(now);
+        }
+        removed.retain(|r| !(r.kind == T::KIND && r.key == key));
+    }
+}
+
+/// A copy put back by the reader: what it holds and was deleted since is dated now, so the next merge does not delete it again.
+pub fn revive(old: &UserData, copy: &mut UserData, now: u64) {
+    let mut removed = old.removed.clone();
+    for r in &copy.removed {
+        if deleted_at(&removed, &r.kind, &r.key).is_none_or(|at| r.at > at) {
+            tombstone(&mut removed, &r.kind, r.key.clone(), r.at);
+        }
+    }
+    revive_list(&mut copy.notes, &mut removed, now);
+    revive_list(&mut copy.highlights, &mut removed, now);
+    revive_list(&mut copy.bookmarks, &mut removed, now);
+    revive_list(&mut copy.video_lists, &mut removed, now);
+    revive_list(&mut copy.video_anchors, &mut removed, now);
+    revive_list(&mut copy.saved_searches, &mut removed, now);
+    revive_list(&mut copy.plans, &mut removed, now);
+    revive_list(&mut copy.journal, &mut removed, now);
+    revive_list(&mut copy.cards, &mut removed, now);
+    revive_list(&mut copy.days, &mut removed, now);
+    removed.retain(|r| !(r.kind == "video" && copy.saved_videos.contains(&r.key)));
+    trim(&mut removed);
+    copy.removed = removed;
+}
+
 fn trim(removed: &mut Vec<Removed>) {
     removed.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| (&a.kind, &a.key).cmp(&(&b.kind, &b.key))));
     removed.truncate(REMOVED_LIMIT);
@@ -309,6 +342,23 @@ mod tests {
         theirs.removed = vec![Removed { kind: "note".into(), key: "a".into(), at: 50 }];
         let (merged, _) = merge(&mine, &theirs);
         assert_eq!(merged.notes.len(), 1);
+    }
+
+    #[test]
+    fn a_copy_put_back_is_not_deleted_again_by_the_next_merge() {
+        let mut copy = UserData::default();
+        copy.notes = vec![note("a", "from the copy", 10), note("b", "never deleted", 10)];
+        copy.saved_videos = vec!["v".into()];
+        let mut now = UserData::default();
+        now.notes = vec![note("b", "never deleted", 10), note("later", "written after the copy", 60)];
+        now.removed = vec![Removed { kind: "note".into(), key: "a".into(), at: 50 }, Removed { kind: "video".into(), key: "v".into(), at: 50 }];
+        let phone = now.clone();
+        revive(&now, &mut copy, 70);
+        assert_eq!(copy.notes.iter().map(|n| n.modified).collect::<Vec<_>>(), [70, 10]);
+        assert!(copy.removed.is_empty(), "{:?}", copy.removed);
+        let (merged, _) = merge(&copy, &phone);
+        // What was written after the copy comes back from the other device.
+        assert_eq!(merged.notes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["a", "b", "later"]);
     }
 
     #[test]

@@ -2,20 +2,20 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <title>GRT Bible</title>
     <link rel="stylesheet" href="css/app.css" />
   </head>
   <body>
     <a class="skip-link" href="#reader">Skip to the text</a>
     <header class="toolbar" role="toolbar" aria-label="Reading">
-      <div class="group">
+      <div class="group reading">
         <button id="btn-prev" class="icon" aria-label="Previous chapter" title="Previous chapter (Left arrow)">&#8249;</button>
         <button id="btn-location" class="location" title="Books and chapters">&nbsp;</button>
         <button id="btn-next" class="icon" aria-label="Next chapter" title="Next chapter (Right arrow)">&#8250;</button>
       </div>
 
-      <div class="group">
+      <div class="group reading">
         <label class="sr-only" for="module-picker">Translation</label>
         <span class="picker">
           <span id="module-label" class="picker-label" aria-hidden="true"></span>
@@ -31,7 +31,11 @@
         </button>
       </div>
 
-      <nav class="group grow tools" aria-label="Tools">
+      <nav class="group grow tools" aria-label="Pages">
+        <button id="btn-read" title="The text" aria-current="page">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5C10 5 7 4.5 3.5 4.8v13.4c3.5-.3 6.5.2 8.5 1.7 2-1.5 5-2 8.5-1.7V4.8C17 4.5 14 5 12 6.5z" /><path d="M12 6.5v13.4" /></svg>
+          <span class="label">Read</span>
+        </button>
         <button id="btn-goto" class="goto" aria-label="Go to a passage" title="Go to a reference (Ctrl+K)">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M4 12h6M4 17h9" /><path d="M15 8l5 4-5 4" /></svg>
           <span class="label long">Go to a passage</span><span class="label short">Go to</span><kbd>Ctrl K</kbd>

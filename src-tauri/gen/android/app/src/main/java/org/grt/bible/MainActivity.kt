@@ -26,6 +26,12 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onWebViewCreate(webView: WebView) {
+    // The page fits the screen as it is, and Settings has the size of the text.
+    webView.settings.setSupportZoom(false)
+    webView.settings.builtInZoomControls = false
+    webView.settings.displayZoomControls = false
+    webView.isHorizontalScrollBarEnabled = false
+    webView.overScrollMode = View.OVER_SCROLL_NEVER
     webView.addJavascriptInterface(SystemBars(), "grtSystemBars")
     webView.addJavascriptInterface(Printer(webView), "grtPrint")
     webView.addJavascriptInterface(Widget(), "grtWidget")

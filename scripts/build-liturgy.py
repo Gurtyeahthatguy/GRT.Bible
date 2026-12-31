@@ -103,6 +103,7 @@ def osis_ranges(ref):
         return [f'{book}.{chapter}.1-{book}.{chapter}.{VERSES[book][chapter - 1]}']
     points = []
     chapter = 1 if book in ONE_CHAPTER else None
+    addition = False
     for segment in rest.split(';'):
         for part in segment.split(','):
             part = re.sub(r'(?<=\d)[a-z]+', '', part.strip())
@@ -111,10 +112,13 @@ def osis_ranges(ref):
             start, _, end = part.partition('-')
             if ':' in start:
                 c, v = start.split(':')
-                if book == 'Esth' and c.isalpha():
+                addition = book == 'Esth' and c.isalpha()
+                if addition:
                     chapter, verse = addition_c(int(v))
                 else:
                     chapter, verse = int(c), int(v)
+            elif addition:
+                chapter, verse = addition_c(int(start))
             else:
                 verse = int(start)
             if chapter is None:
@@ -128,6 +132,8 @@ def osis_ranges(ref):
                     else:
                         last = (int(c), int(v))
                     chapter = last[0]
+                elif addition:
+                    last = addition_c(int(end))
                 else:
                     last = (chapter, int(end))
             else:

@@ -3,13 +3,13 @@
 import { describe, it, expect } from 'vitest';
 
 import { copyHtml, copyText } from '../src/js/copy.js';
-import { markTerms } from '../src/js/dom.js';
+import { append, markTerms, termRanges } from '../src/js/dom.js';
 import { renderGuide } from '../src/js/guide.js';
 import { libraryTabs, occurrencesCsv, shownCommentaries } from '../src/js/library.js';
 import { shaper, shortParsing, transliterateGreek } from '../src/js/original.js';
 import { renderMarkup, splitRange } from '../src/js/markup.js';
 import { textArea } from '../src/js/print.js';
-import { mergeNotes, noteMatches, notesMarkdown, parseNotesMarkdown } from '../src/js/study.js';
+import { dayOfYear, mergeNotes, noteMatches, notesMarkdown, parseNotesMarkdown } from '../src/js/study.js';
 import { joinLabels, shiftDate, slotLabel } from '../src/js/liturgy.js';
 import { doneInIcs, planDay, planIcs } from '../src/js/plans.js';
 import { findPhrase, markPhrase } from '../src/js/phrase.js';
@@ -89,6 +89,36 @@ describe('annotations', () => {
     expect(marks.get(2).color).toBe('blue');
     expect(marks.get(2).notes).toHaveLength(0);
     expect(marks.get(2).bookmark.id).toBe('b1');
+  });
+});
+
+describe('append', () => {
+  it('leaves out what is not there instead of writing null', () => {
+    const box = document.createElement('div');
+    append(box, ['a', null, [undefined, 'b'], false]);
+    expect(box.textContent).toBe('ab');
+  });
+});
+
+describe('dayOfYear', () => {
+  it('gains and loses no day with summer time', () => {
+    expect(dayOfYear(new Date(2026, 0, 1))).toBe(1);
+    expect(dayOfYear(new Date(2026, 6, 15, 0, 30))).toBe(196);
+    expect(dayOfYear(new Date(2026, 11, 31, 23, 59))).toBe(365);
+    expect(dayOfYear(new Date(2028, 11, 31))).toBe(366);
+  });
+});
+
+describe('termRanges', () => {
+  it('finds the words the search finds, from their start and once', () => {
+    expect(termRanges('Dio, un addio', ['dio'], 'it')).toEqual([[0, 3]]);
+    expect(termRanges('Dio, un addio', ['dio'], 'it', { anywhere: true })).toEqual([[0, 3], [10, 13]]);
+    expect(termRanges('Signore', ['sig', 'signore'], 'it')).toEqual([[0, 7]]);
+  });
+
+  it('takes a curly apostrophe for a straight one and parts words at a maqaf', () => {
+    expect(termRanges('l’anima', ["l'anima"], 'it')).toEqual([[0, 7]]);
+    expect(termRanges('על־הארץ', ['הארץ'], 'hbo')).toEqual([[3, 7]]);
   });
 });
 
@@ -291,6 +321,14 @@ describe('notes that go to GRT Notes and come back', () => {
     expect(mergeNotes(mine, parsed)).toBe(0);
   });
 
+  it('keeps a quotation that begins a note whose verse the translation lacks', () => {
+    const note = { id: 'a', start: 'Tob.1.1', end: 'Tob.1.1', text: '> Augustine said so.\n\nAnd I agree.', tags: [], links: [], quote: '', module: '' };
+    const md = notesMarkdown([{ note, label: 'Tb 1,1', text: null }], { module: 'RIV', date: '2026-12-27' });
+    const mine = [structuredClone(note)];
+    expect(mergeNotes(mine, parseNotesMarkdown(md))).toBe(0);
+    expect(mine[0].text).toBe(note.text);
+  });
+
   it('leaves out a note whose marker was spoilt by hand', () => {
     const parsed = parseNotesMarkdown('## Gv 3,16 (MAR)\n<!-- grt-bible n9 John.3 John.3.16 -->\n\nText.\n');
     const mine = [];
@@ -303,6 +341,7 @@ describe('notes that go to GRT Notes and come back', () => {
     expect(noteMatches(n, 'Gv 3,16', 'love')).toBe(true);
     expect(noteMatches(n, 'Gv 3,16', '#love gv')).toBe(true);
     expect(noteMatches(n, 'Gv 3,16', '#hope')).toBe(false);
+    expect(noteMatches({ text: 'Perché Dio è carità', tags: ['Carità'] }, 'Gv 3,16', 'perche #carita')).toBe(true);
     expect(noteMatches(n, 'Gv 3,16', 'amato')).toBe(true);
   });
 });
@@ -370,7 +409,32 @@ describe('words that part between two translations', () => {
     expect(changedWords('Perché Dio', 'perche dio').right.size).toBe(0);
     const { nodes, next } = markChanged('era la Parola,\ne', new Set([1, 2]));
     expect(next).toBe(4);
-    expect(nodes.filter((n) => typeof n !== 'string').map((n) => n.outerHTML)).toEqual(['<mark class="diff">la</mark>', '<mark class="diff">Parola</mark>', '<br>']);
+    expect(nodes.filter((n) => typeof n !== 'string').map((n) => n.outerHTML)).toEqual(['<mark class="diff">la Parola</mark>', '<br>']);
+  });
+
+  it('gives a screen reader the runs whole, not a word at a time', async () => {
+    const { markChanged } = await import('../src/js/diff.js');
+    const { nodes } = markChanged('Nel principio, creò Iddio il cielo', new Set([0, 1, 2]));
+    expect(nodes.map((n) => (typeof n === 'string' ? n : n.outerHTML))).toEqual(['<mark class="diff">Nel principio, creò</mark>', ' Iddio il cielo']);
+    expect(markChanged('', new Set()).nodes).toEqual([]);
+  });
+
+  it('on a phone, names no keys for leaving immersive reading, and tells the Back button of each change', async () => {
+    const { setPlatform } = await import('../src/js/api.js');
+    const { setupImmersive } = await import('../src/js/immersive.js');
+    const reader = document.createElement('div');
+    let changes = 0;
+    const kept = document.body.innerHTML;
+    const immersive = setupImmersive({ reader, settings: () => ({}), data: () => null, module: () => null, next() {}, changed: () => { changes += 1; } });
+    const exit = [...document.querySelectorAll('.immersive-exit')].pop();
+    setPlatform('android');
+    await immersive.toggle(true);
+    expect(exit.title).toBe('Leave immersive reading');
+    setPlatform('linux');
+    await immersive.toggle(false);
+    expect(exit.title).toMatch(/Esc or F11/);
+    expect(changes).toBe(2);
+    document.body.innerHTML = kept;
   });
 
   it('compares columns of the same language only', async () => {
@@ -387,7 +451,7 @@ describe('words that part between two translations', () => {
     ] }] };
     const table = renderParallel({ data, modules, bookNames: ['Giovanni', 'Giovanni', 'Ioannes'], settings: { verseNumbers: true, original: {}, parallel: { differences: true } } });
     const marks = [...table.querySelectorAll('td')].map((td) => [...td.querySelectorAll('mark.diff')].map((m) => m.textContent));
-    expect(marks).toEqual([['In', 'il', 'Verbo'], ['Nel', 'la', 'Parola'], []]);
+    expect(marks).toEqual([['In', 'il Verbo'], ['Nel', 'la Parola'], []]);
     expect(table.querySelectorAll('th')[2].textContent).toContain('another language, not compared');
   });
 });
@@ -447,5 +511,46 @@ describe('highlights', () => {
       { start: 'Gen.2.1', end: 'Gen.2.2', color: 'blue' },
     ]);
     expect(cutHighlights([{ start: 'Gen.1.2', end: 'Gen.1.3', color: 'pink' }], order, order[1], order[3])).toEqual([]);
+  });
+
+  it('leave alone what lies between verses the internal numbering puts apart', async () => {
+    const { cutHighlights } = await import('../src/js/main.js');
+    const { canonRuns } = await import('../src/js/reference.js');
+    // Romans 14,24 of WEBC is 16,25 in the internal numbering.
+    const order = [['Rom.14.22'], ['Rom.14.23'], ['Rom.16.25'], ['Rom.16.26']].map(([canon], i) => ({ verse: 22 + i, canon, canonEnd: canon }));
+    expect(canonRuns(order.slice(1, 3))).toEqual([{ start: 'Rom.14.23', end: 'Rom.14.23' }, { start: 'Rom.16.25', end: 'Rom.16.25' }]);
+    const hope = { start: 'Rom.15.4', end: 'Rom.15.4', color: 'green' };
+    expect(cutHighlights([hope], order, order[1], order[2])).toEqual([hope]);
+  });
+
+  it('saved backwards by an earlier version can be taken off', async () => {
+    const { cutHighlights } = await import('../src/js/main.js');
+    const order = [['Exod.20.15'], ['Exod.20.13']].map(([canon], i) => ({ verse: 14 + i, canon, canonEnd: canon }));
+    expect(cutHighlights([{ start: 'Exod.20.15', end: 'Exod.20.13', color: 'yellow' }], order, order[0], order[1])).toEqual([]);
+  });
+});
+
+describe('the study sheet', () => {
+  it('holds each stretch of the passage once, with the notes that fall in them', async () => {
+    const { buildSheet } = await import('../src/js/sheet.js');
+    const asked = [];
+    globalThis.window ||= globalThis;
+    const before = window.__TAURI__;
+    window.__TAURI__ = { core: { invoke: async (command, args) => {
+      if (command !== 'passage') return [];
+      asked.push([args.first, args.last]);
+      return [{ book: 'Rom', chapter: 14, verse: args.first === 'Rom.14.23' ? 23 : 24, text: args.first, canon: args.first }];
+    } } };
+    const note = (start) => ({ id: start, start, end: start, text: start, tags: [] });
+    const ctx = {
+      module: () => ({ abbreviation: 'WEBC', language: 'en' }), modules: () => [], settings: () => ({ library: {} }),
+      user: () => ({ notes: ['Rom.15.4', 'Rom.16.25', 'Rom.14.23'].map(note) }), osisLabel: (r) => r,
+    };
+    const run = (r) => ({ start: r, end: r });
+    const sheet = await buildSheet(ctx, { runs: [run('Rom.14.23'), run('Rom.16.25')], title: 'Rom 14,23-24' });
+    window.__TAURI__ = before;
+    expect(asked).toEqual([['Rom.14.23', 'Rom.14.23'], ['Rom.16.25', 'Rom.16.25']]);
+    expect(sheet.sections[0].lines.map((l) => l.label)).toEqual(['23', '24']);
+    expect(sheet.sections[1].lines.map((l) => l.text)).toEqual(['Rom.14.23', 'Rom.16.25']);
   });
 });

@@ -36,10 +36,10 @@ mkdir -p "$OUT"
   --language it --year 1927 --canon protestant --versification english --license "Public domain" \
   --date 2026-09-15 --source "eBible.org ita1927" -o "$OUT/RIV.grtb"
 
-"$BIN" usfm "$SRC/grcbrent_usfm.zip" \
+"$BIN" usfm "$SRC/grcbrent_usfm.zip" --prologue \
   --id grc-septuagint-brenton --abbreviation LXX --title "Septuaginta, Brenton edition" \
   --language grc --year 1851 --canon catholic --versification lxx --license "Public domain" \
-  --date 2026-09-15 --source "eBible.org grcbrent" -o "$OUT/LXX.grtb"
+  --date 2026-12-31 --source "eBible.org grcbrent" -o "$OUT/LXX.grtb"
 
 "$BIN" n1904 "$SRC/n1904/Nestle1904.csv" \
   --id grc-nestle-1904 --abbreviation N1904 --title "Novum Testamentum Graece, Nestle 1904" \

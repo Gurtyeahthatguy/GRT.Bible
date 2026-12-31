@@ -118,9 +118,11 @@ export async function mapTab(container, ctx, options = {}) {
       if (!covers) kept.push(box);
     }
   };
+  let showing = 0;
   const show = async (place, focus = false) => {
+    const ticket = ++showing;
     const entry = await api.entry(atlas.abbreviation, place.id);
-    if (!entry) return;
+    if (!entry || ticket !== showing) return;
     for (const mark of marks.querySelectorAll('.chosen')) mark.classList.remove('chosen');
     marks.querySelector(`[data-id="${place.id}"]`)?.classList.add('chosen');
     setView(view);
@@ -129,11 +131,13 @@ export async function mapTab(container, ctx, options = {}) {
       const size = Math.min(view.w, 400);
       setView({ x: p.x - size / 2, y: p.y - (size * 2) / 3 / 2, w: size, h: (size * 2) / 3 });
     }
+    const verses = await verseList(ctx, entry.spans);
+    if (ticket !== showing) return;
     clear(details,
       h('h4', {}, place.title),
       renderMarkup(entry.body, {}),
       h('p', { class: 'fine' }, `Named in ${entry.spans.length} ${entry.spans.length === 1 ? 'passage' : 'passages'}.`),
-      await verseList(ctx, entry.spans));
+      verses);
   };
   const draw = (list, chosen = null) => {
     clear(marks);
@@ -187,9 +191,11 @@ export async function mapTab(container, ctx, options = {}) {
     const k = view.w / (map.clientWidth || 600);
     setView({ ...drag.view, x: drag.view.x - (event.clientX - drag.x) * k, y: drag.view.y - (event.clientY - drag.y) * k });
   });
-  map.addEventListener('pointerup', () => {
-    drag = null;
-  });
+  for (const end of ['pointerup', 'pointercancel']) {
+    map.addEventListener(end, () => {
+      drag = null;
+    });
+  }
   map.addEventListener('wheel', (event) => {
     event.preventDefault();
     zoom(event.deltaY > 0 ? 1.25 : 0.8);
@@ -257,8 +263,16 @@ export async function timelineTab(container, ctx) {
           return;
         }
         button.setAttribute('aria-expanded', 'true');
-        const entry = await api.entry(atlas.abbreviation, e.id);
-        item.append(h('div', { class: 'event-details' }, entry?.body ? renderMarkup(entry.body, {}) : null, await verseList(ctx, entry?.spans || [])));
+        // The box is there before its text, so a second click closes it instead of adding another.
+        const box = h('div', { class: 'event-details' });
+        item.append(box);
+        try {
+          const entry = await api.entry(atlas.abbreviation, e.id);
+          const verses = await verseList(ctx, entry?.spans || []);
+          clear(box, entry?.body ? renderMarkup(entry.body, {}) : null, verses);
+        } catch (error) {
+          clear(box, h('p', { class: 'fine' }, String(error)));
+        }
       });
       list.append(item);
     }

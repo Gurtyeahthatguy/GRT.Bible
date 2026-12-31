@@ -2,7 +2,8 @@
 
 import { api, onAndroid, pickSave } from './api.js';
 import { clear, h, withBreaks } from './dom.js';
-import { renderChapter } from './reader.js';
+import { coverPage } from './overlay.js';
+import { annotationsFor, renderChapter } from './reader.js';
 import { PAPERS } from './settings.js';
 import { journalSheet, sheetBlocks, sheetFodt } from './sheet.js';
 
@@ -162,13 +163,13 @@ function chapterBlocks(view, print, onlyVerses = null) {
   }
   const blocks = [...article.children].flatMap((el) => (el.matches('section') ? [...el.children] : [el]));
   if (print.myNotes) {
-    const canon = new Set(data.verses.map((v) => v.canon));
-    const notes = view.user.notes.filter((n) => canon.has(n.start) && n.text.trim());
+    const marks = annotationsFor(data.verses, view.user);
+    const at = new Map(data.verses.flatMap((v) => marks.get(v.verse).notes.map((n) => [n, v.verse])).reverse());
+    const notes = view.user.notes.filter((n) => at.has(n) && n.text.trim());
     if (notes.length) {
       blocks.push(h('h2', { class: 'keep' }, 'My notes'));
       for (const note of notes) {
-        const verse = data.verses.find((v) => v.canon === note.start);
-        blocks.push(h('p', { class: 'my-note' }, h('b', {}, `${view.label(verse.verse, verse.verse)} `), withBreaks(note.text)));
+        blocks.push(h('p', { class: 'my-note' }, h('b', {}, `${view.label(at.get(note), at.get(note))} `), withBreaks(note.text)));
       }
     }
   }
@@ -276,7 +277,9 @@ export function openPrint(view, settings, saveSettings) {
     h('div', { class: 'print-toolbar', role: 'toolbar', 'aria-label': 'Print' },
       h('strong', {}, 'Print'), controls, h('span', { class: 'print-spacer' }), count, toPaper, close, go),
     pagesHost);
+  const before = document.activeElement;
   document.body.append(shell);
+  coverPage(true);
 
   let building = Promise.resolve();
   let paper = null;
@@ -293,6 +296,7 @@ export function openPrint(view, settings, saveSettings) {
         header = { left: 'Study sheet', right: view.module.abbreviation };
         className = 'sheet';
       } else if (what === 'notes') {
+        await view.dated().catch(() => {});
         sheet = journalSheet(view.user, period, await view.verseLabels());
         blocks = sheet.count ? sheetBlocks(sheet) : [h('h1', {}, sheet.title), h('p', {}, 'Nothing written in this period or with this tag.')];
         header = { left: 'Study journal', right: '' };
@@ -358,6 +362,8 @@ export function openPrint(view, settings, saveSettings) {
   const finish = () => {
     document.removeEventListener('keydown', onKey, true);
     shell.remove();
+    coverPage(false);
+    if (before && document.contains(before)) before.focus();
     isOpen = false;
     closeCurrent = null;
   };
@@ -376,4 +382,5 @@ export function openPrint(view, settings, saveSettings) {
   });
   drawControls();
   rebuild();
+  go.focus();
 }

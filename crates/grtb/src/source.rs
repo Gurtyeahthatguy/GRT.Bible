@@ -73,6 +73,11 @@ pub struct Loaded {
 
 /// USFM from a single file, a folder of files, or a ZIP archive of them.
 pub fn read_usfm(path: &Path) -> Result<Loaded, String> {
+    read_usfm_with(path, false)
+}
+
+/// The same, keeping the introductory paragraphs as text when `prologue` is set.
+pub fn read_usfm_with(path: &Path, prologue: bool) -> Result<Loaded, String> {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let hash;
     if path.is_dir() {
@@ -115,7 +120,7 @@ pub fn read_usfm(path: &Path) -> Result<Loaded, String> {
     }
     let mut loaded = Loaded { hash, ..Default::default() };
     for (name, bytes) in files {
-        match usfm::parse(&decode(&bytes)) {
+        match usfm::parse_with(&decode(&bytes), prologue) {
             Ok(book) => loaded.books.push(book),
             Err(e) => loaded.warnings.push(format!("{name}: {e}")),
         }

@@ -16,21 +16,22 @@ function paragraphsOf(markup) {
   return blocks.length ? blocks : [holder.textContent.replace(/\s+/g, ' ').trim()].filter(Boolean);
 }
 
-function within(osis, start, end) {
-  return compareOsis(osis, start) >= 0 && compareOsis(osis, end) <= 0;
-}
-
 /**
  * What a sheet holds, as plain text in sections, so the printed page and the file for Paper say the same.
- * `range` is a run of internal verses, `verses` the verses of the reader's translation in it.
+ * `runs` are the stretches of internal verses the passage is made of.
  */
-export async function buildSheet(ctx, { start, end, title }) {
+export async function buildSheet(ctx, { runs, title }) {
   const module = ctx.module();
   const sections = [];
-  const verses = await api.passage(module.abbreviation, start, end);
+  const verses = [];
+  for (const { start, end } of runs) {
+    for (const v of await api.passage(module.abbreviation, start, end)) {
+      if (!verses.some((o) => o.book === v.book && o.chapter === v.chapter && o.verse === v.verse)) verses.push(v);
+    }
+  }
   sections.push({ heading: `${title} · ${module.abbreviation}`, lang: module.language, lines: verses.map((v) => ({ label: String(v.verse), text: v.text })) });
 
-  const notes = ctx.user().notes.filter((n) => within(n.start, start, end)).sort((a, b) => compareOsis(a.start, b.start));
+  const notes = ctx.user().notes.filter((n) => runs.some(({ start, end }) => compareOsis(n.start, end) <= 0 && compareOsis(n.end || n.start, start) >= 0)).sort((a, b) => compareOsis(a.start, b.start));
   if (notes.length) {
     sections.push({
       heading: 'My notes',
@@ -66,7 +67,7 @@ export async function buildSheet(ctx, { start, end, title }) {
   }
   if (variants.length) sections.push({ heading: 'Variants', lines: variants });
 
-  const at = splitOsis(start);
+  const at = splitOsis(runs[0]?.start);
   const original = ctx.modules().find((m) => m.kind === 'bible' && m.words && m.books.some((b) => b.osis === at?.book));
   if (original && at && verses.length && verses.length <= WORD_LIMIT) {
     const chapters = [...new Set(verses.map((v) => splitOsis(v.canon)?.chapter).filter(Boolean))];

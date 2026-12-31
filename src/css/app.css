@@ -34,10 +34,10 @@
   --filter-purple: #e7d7f5;
   --filter-teal: #c8ecea;
   --role-s: #1d5fa8;
-  --role-o: #2f7d32;
-  --role-io: #0f7a7a;
+  --role-o: #286c2b;
+  --role-io: #0c6a6a;
   --role-p: #7a3fa0;
-  --role-adv: #a35a00;
+  --role-adv: #8f4e00;
   --reading-size: 19px;
   --reading-width: 66ch;
   --tools-height: 58px;
@@ -59,7 +59,7 @@
     --accent: #e0868d;
     --accent-text: #18171b;
     --danger: #f08a80;
-    --select: #2d3b55;
+    --select: #26324a;
     --flash: #4a4220;
     --hl-yellow: #5a4b16;
     --hl-green: #1f4a2a;
@@ -95,7 +95,7 @@
   --accent: #e0868d;
   --accent-text: #18171b;
   --danger: #f08a80;
-  --select: #2d3b55;
+  --select: #26324a;
   --flash: #4a4220;
   --hl-yellow: #5a4b16;
   --hl-green: #1f4a2a;
@@ -126,7 +126,7 @@
   --paper: #f8f1df;
   --border: #d3c29d;
   --text: #3b2f20;
-  --text-dim: #7a6a50;
+  --text-dim: #66573c;
   --accent: #8a3a1f;
   --accent-text: #fbf6ea;
   --danger: #9e2a1c;
@@ -136,6 +136,12 @@
   --hl-green: #cfdcae;
   --hl-blue: #c9d6d8;
   --hl-pink: #ebc9b8;
+  --red-letter: #9c1f18;
+  --role-s: #1a5190;
+  --role-o: #235c26;
+  --role-io: #0a5b5b;
+  --role-adv: #7d4400;
+  color-scheme: light;
 }
 
 * { box-sizing: border-box; }
@@ -172,7 +178,28 @@ button, select {
   touch-action: manipulation;
 }
 
-button:disabled { opacity: 0.45; cursor: default; }
+option, optgroup { color: var(--text); background: var(--bg-raised); }
+
+/* Dropdowns are drawn here and not by the system, whose own colours can differ from the theme's. */
+select:not([multiple]):not([size]) {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 26px;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 14px center, right 9px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+
+::placeholder { color: var(--text-dim); opacity: 1; }
+
+/* A button's words stay on one line; those that hold a passage or a list entry wrap. */
+button { white-space: nowrap; }
+.result, .link, .iword { white-space: normal; }
+
+button:disabled { opacity: 0.6; cursor: default; }
 button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 button.quiet { background: transparent; border-color: transparent; }
@@ -279,6 +306,7 @@ kbd {
 /* Workspace */
 
 .workspace {
+  position: relative;
   flex: 1;
   display: flex;
   min-height: 0;
@@ -303,6 +331,15 @@ kbd {
 }
 
 .panel.wide { width: min(820px, 64vw); max-width: 64vw; }
+
+/* A tab as a page of its own, in front of the text, which keeps its place underneath. */
+.panel.page { position: absolute; inset: 0; width: auto; max-width: none; border: none; z-index: 10; }
+.panel.page .panel-head, .panel.page .tabs, .panel.page .panel-body { padding-inline: max(20px, calc((100% - 900px) / 2)); }
+.panel.page.wide .panel-head, .panel.page.wide .tabs, .panel.page.wide .panel-body { padding-inline: max(20px, calc((100% - 1300px) / 2)); }
+.panel.page .panel-body { padding-block: 16px 40px; }
+body.paged .toolbar .reading { visibility: hidden; }
+body.paged .parallel-bar, body.paged .selection-bar, body.paged .time-left, body.paged .line-guide { display: none; }
+.toolbar [aria-current="page"] { color: var(--accent); border-color: var(--accent); }
 .commentary-columns.several { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; align-items: start; }
 .commentary-column { min-width: 0; }
 .commentary-head { align-items: center; gap: 6px; margin-bottom: 6px; }
@@ -643,7 +680,7 @@ mark.note-phrase { background: none; text-decoration: underline dotted var(--acc
 }
 
 .palette-list li.selected { background: var(--select); }
-.palette-list li.disabled { opacity: 0.5; cursor: default; }
+.palette-list li.disabled { opacity: 0.6; cursor: default; }
 .palette-list .detail { color: var(--text-dim); }
 
 .navigator {
@@ -657,7 +694,7 @@ mark.note-phrase { background: none; text-decoration: underline dotted var(--acc
 .book-list { list-style: none; margin: 0; padding: 0; columns: 2; column-gap: 6px; }
 .book-list button { width: 100%; text-align: left; border: none; background: none; padding: 3px 6px; }
 .book-list button.current, .chapter-grid button.current { color: var(--accent); font-weight: 600; }
-.book-list button.missing { color: var(--text-dim); opacity: 0.5; cursor: default; }
+.book-list button.missing { color: var(--text-dim); opacity: 0.8; cursor: default; }
 .chapter-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(42px, 1fr)); gap: 4px; }
 .chapter-grid button { padding: 6px 0; }
 
@@ -753,9 +790,16 @@ mark.note-phrase { background: none; text-decoration: underline dotted var(--acc
 @media (max-width: 900px) {
   .toolbar .goto kbd { display: none; }
   .toolbar .goto { min-width: 0; }
-  .panel { position: fixed; right: 0; top: 0; bottom: 0; width: min(380px, 100vw); max-width: none; z-index: 25; }
+  .panel-head .place { display: none; }
   .navigator { grid-template-columns: 1fr; }
 }
+
+/* On a phone the page neither zooms nor slides sideways: only what scrolls sideways by itself does. */
+
+:root[data-platform="android"], :root[data-platform="android"] body { overflow: hidden; overscroll-behavior: none; touch-action: pan-y; }
+:root[data-platform="android"] :is(.reader, .panel-body, .dialog, .print-pages) { overflow-x: hidden; touch-action: pan-y; overflow-wrap: anywhere; }
+:root[data-platform="android"] :is(.tabs, .guide pre) { touch-action: pan-x; overscroll-behavior: contain; }
+:root[data-platform="android"] :is(input, textarea) { font-size: 16px; }
 
 /* Phones: the tools move to a bar at the bottom, panels and large dialogs fill the screen. */
 
@@ -811,7 +855,9 @@ mark.note-phrase { background: none; text-decoration: underline dotted var(--acc
     color: var(--text-dim);
     font-size: 11px;
   }
-  .toolbar .tools button[aria-pressed="true"] { color: var(--accent); background: none; }
+  .toolbar .tools [aria-current="page"] { color: var(--accent); box-shadow: inset 0 2px 0 var(--accent); }
+  body.paged .toolbar { padding: 0; border: none; }
+  body.paged .toolbar .reading { display: none; }
   .toolbar .tools .ico { display: block; }
   .toolbar .tools .label.long { display: none; }
   .toolbar .tools .label.short { display: inline; }
@@ -823,17 +869,10 @@ mark.note-phrase { background: none; text-decoration: underline dotted var(--acc
   .parallel td { padding: 6px; }
   .parallel-wrap { font-size: calc(var(--reading-size) * 0.85); }
 
-  .panel {
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: var(--tools-height);
-    width: auto;
-    border-left: none;
-  }
-  .panel.wide { width: auto; max-width: none; }
-  .panel-head { padding: 6px 8px 6px 16px; }
-  .panel-body { padding: 12px 16px 32px; }
+  .panel.page { bottom: var(--tools-height); }
+  .panel.page .panel-head { padding: 10px 16px; }
+  .panel.page .tabs { padding-inline: 8px; }
+  .panel.page .panel-body { padding: 12px 16px 32px; }
 
   .selection-bar {
     left: 8px;

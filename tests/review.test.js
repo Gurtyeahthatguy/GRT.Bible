@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, cardId, initials, memorise, queue, schedule } from '../src/js/review.js';
+import { addDays, cardId, initials, memorise, queue, returnIn, schedule } from '../src/js/review.js';
 import { journalSheet } from '../src/js/sheet.js';
 
 const user = (extra = {}) => ({ cards: [], highlights: [], notes: [], ...extra });
@@ -43,6 +43,20 @@ describe('spaced repetition', () => {
     expect(verses.map((c) => c.target)).toEqual(['John.1.1']);
     expect(reading.map((c) => c.target)).toEqual(['Gen.1.8-Gen.1.8', 'Gen.1.2-Gen.1.2', 'Gen.1.3-Gen.1.3', 'Gen.1.4-Gen.1.4', 'Gen.1.5-Gen.1.5']);
     expect(queue(user({ notes }), '2026-12-20').reading.map((c) => c.target)).toEqual(['n1']);
+  });
+
+  it('stops at the few of the day, and keeps the promise of each button', () => {
+    const highlights = Array.from({ length: 12 }, (_, i) => ({ start: `Gen.1.${i + 1}`, end: `Gen.1.${i + 1}`, color: 'yellow' }));
+    const u = user({ highlights });
+    let answered = 0;
+    for (let next = queue(u, '2026-12-20', 5).reading[0]; next && answered < 20; next = queue(u, '2026-12-20', 5).reading[0]) {
+      u.cards.push(returnIn(next, 1 + (answered % 3), '2026-12-20'));
+      answered += 1;
+    }
+    expect(answered).toBe(5);
+    expect(u.cards.slice(0, 3).map((c) => c.interval)).toEqual([3, 7, 30]);
+    expect(returnIn(u.cards[2], 3, '2027-01-19').interval).toBe(60);
+    expect(queue(u, '2026-12-21', 5).reading).toHaveLength(5);
   });
 
   it('gives first letters as a hint', () => {

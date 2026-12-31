@@ -35,6 +35,7 @@ function bookCandidates(raw) {
   return { exact: [], partial };
 }
 
+const ONE_CHAPTER = new Set(['Obad', 'Phlm', '2John', '3John', 'Jude']);
 const NUMBERS = /^(\d+)(?:[\s,.:;]+(\d+))?(?:\s*-\s*(\d+)(?:[\s,.:;]+(\d+))?)?\s*$/;
 
 /** Parses what a person typed, listing every book it could mean. */
@@ -60,6 +61,10 @@ export function parseReference(input) {
     if (y !== null) {
       result.chapterEnd = x;
       result.verseEnd = y;
+    }
+    // "Gd 5" is verse 5: a book of one chapter is cited by its verses.
+    if (v === null && books.every((b) => ONE_CHAPTER.has(b)) && (c > 1 || x !== null)) {
+      Object.assign(result, { chapter: 1, verse: c, chapterEnd: null, verseEnd: x });
     }
     if (result.chapter < 1 || result.verse === 0) return null;
     if (result.chapterEnd !== null && result.chapterEnd < result.chapter) return null;
@@ -89,6 +94,19 @@ export function splitOsis(ref) {
 
 export function osis(book, chapter, verse) {
   return `${book}.${chapter}.${verse}`;
+}
+
+/** The internal ranges of neighbouring verses: a new one where the numbering jumps or goes back. */
+export function canonRuns(verses) {
+  const runs = [];
+  for (const v of verses) {
+    const last = runs[runs.length - 1];
+    const a = last && splitOsis(last.end);
+    const b = splitOsis(v.canon);
+    if (a && b && a.book === b.book && a.chapter === b.chapter && (b.verse === a.verse || b.verse === a.verse + 1)) last.end = v.canonEnd;
+    else runs.push({ start: v.canon, end: v.canonEnd });
+  }
+  return runs;
 }
 
 /** Orders internal references in canon order. */

@@ -39,6 +39,7 @@ export async function synopsisTab(container, ctx, options = {}) {
     const max = GOSPELS.find(([o]) => o === book.value)[2];
     const c = Math.min(max, Math.max(1, Number(chapter.value) || 1));
     chapter.max = max;
+    chapter.value = c;
     const sets = await api.synopsis(`${book.value}.${c}.0`, `${book.value}.${c}.999`).catch(() => []);
     if (ticket !== asked) return;
     if (!sets.length) {

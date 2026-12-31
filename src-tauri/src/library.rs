@@ -322,28 +322,24 @@ pub struct PassageVerse {
 
 /// The verses of a module that fall inside an internal range, at most `limit` of them.
 pub fn passage(entry: &Entry, first: Ref, last: Ref, limit: usize) -> Result<Vec<PassageVerse>, String> {
-    let (Some(from), Some(to)) = (resolve(entry, first), resolve(entry, last)) else { return Ok(Vec::new()) };
-    let (start_book, end_book) = (book_index(from.book)?, book_index(to.book)?);
     let s = entry.scheme();
-    let mut out = Vec::new();
-    for b in entry.info.books.iter().filter(|b| b.index >= start_book && b.index <= end_book) {
-        let first_chapter = if b.index == start_book { from.chapter } else { 1 };
-        let last_chapter = if b.index == end_book { to.chapter } else { b.chapters };
-        for c in first_chapter..=last_chapter {
-            let raw = entry.with(|m| m.chapter(b.index, c))?;
-            for v in raw.verses {
+    let mut found = Vec::new();
+    for b in entry.info.books.iter().filter(|b| b.index >= first.book && b.index <= last.book) {
+        // The internal chapters asked for, and every chapter of the module that holds a part of them.
+        let from = if b.index == first.book { first.chapter } else { 1 };
+        let to = if b.index == last.book { last.chapter } else { book(b.index).map(|c| c.chapters()).unwrap_or(b.chapters) };
+        for c in s.chapters_over(b.index, from, to).into_iter().filter(|c| *c >= 1 && *c <= b.chapters) {
+            for v in entry.with(|m| m.chapter(b.index, c))?.verses {
                 let (a, z) = s.to_canon(Ref::new(b.index, c, v.verse));
-                if z < first || a > last {
-                    continue;
-                }
-                out.push(PassageVerse { book: osis_of(b.index), chapter: c, verse: v.verse, text: v.text, canon: a.osis() });
-                if out.len() >= limit {
-                    return Ok(out);
+                if z >= first && a <= last {
+                    found.push((a, PassageVerse { book: osis_of(b.index), chapter: c, verse: v.verse, text: v.text, canon: a.osis() }));
                 }
             }
         }
     }
-    Ok(out)
+    // In the order of the passage, whatever chapter the module keeps each verse in.
+    found.sort_by_key(|(a, _)| *a);
+    Ok(found.into_iter().take(limit).map(|(_, v)| v).collect())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -384,33 +380,29 @@ pub fn parallel(primary: &Entry, others: &[Arc<Entry>], osis: &str, chapter_numb
         for row in rows.iter_mut() {
             row.cells.push(Vec::new());
         }
-        let (Some(first), Some(last)) = (
-            view.canon_first.as_deref().and_then(Ref::parse),
-            view.canon_last.as_deref().and_then(Ref::parse),
-        ) else {
-            continue;
-        };
-        let (Some(from), Some(to)) = (resolve(other, first), resolve(other, last)) else { continue };
-        let index = book_index(from.book)?;
-        if book_index(to.book)? != index {
-            continue;
-        }
+        let index = book_index(osis)?;
+        let Some(info) = other.book_info(index) else { continue };
         let s = other.scheme();
-        for c in from.chapter..=to.chapter.max(from.chapter) {
-            let raw = other.with(|m| m.chapter(index, c))?;
-            for v in raw.verses {
-                let (canon, _) = s.to_canon(Ref::new(index, v.chapter, v.verse));
-                if canon < first || canon > last {
-                    continue;
-                }
-                let slot = ranges
-                    .iter()
-                    .position(|(a, b)| canon >= *a && canon <= *b)
-                    .or_else(|| ranges.iter().rposition(|(a, _)| *a <= canon))
-                    .unwrap_or(0);
-                if let Some(row) = rows.get_mut(slot) {
-                    row.cells[column].push(Cell { verse: v.verse, chapter: v.chapter, text: v.text });
-                }
+        let asked: std::collections::BTreeSet<u16> = ranges.iter().map(|(a, _)| a.chapter).collect();
+        let wanted: std::collections::BTreeSet<u16> = asked.iter().flat_map(|c| s.chapters_over(index, *c, *c)).filter(|c| *c >= 1 && *c <= info.chapters).collect();
+        let shown = |r: Ref| primary.with(|m| m.verse(r.book, r.chapter, r.verse).ok().flatten().is_some());
+        for c in wanted {
+            for v in other.with(|m| m.chapter(index, c))?.verses {
+                let (a, z) = s.to_canon(Ref::new(index, v.chapter, v.verse));
+                let slot = match ranges.iter().position(|(from, to)| a <= *to && z >= *from) {
+                    Some(slot) => slot,
+                    // The first translation has it in another of its chapters.
+                    None if primary.scheme().exact(a, &shown).is_some() => continue,
+                    // It does not have it: beside the verse it follows, or the first one of the chapter.
+                    None => {
+                        let near = ranges.iter().enumerate().filter(|(_, (from, _))| from.chapter == a.chapter);
+                        match near.clone().filter(|(_, (from, _))| *from < a).max_by_key(|(_, (from, _))| *from).or_else(|| near.min_by_key(|(_, (from, _))| *from)) {
+                            Some((slot, _)) => slot,
+                            None => continue,
+                        }
+                    }
+                };
+                rows[slot].cells[column].push(Cell { verse: v.verse, chapter: v.chapter, text: v.text });
             }
         }
     }
@@ -456,8 +448,11 @@ pub struct SearchView {
     pub terms: Vec<String>,
 }
 
+/// The most verses a search gives at once: what the reader asks for to colour every match in a book.
+const MOST_HITS: u32 = 2000;
+
 pub fn search(entries: &[Arc<Entry>], query: &str, books: &[u8], offset: u32, limit: u32) -> Result<SearchView, String> {
-    let limit = limit.clamp(1, 200);
+    let limit = limit.clamp(1, MOST_HITS);
     let mut total = 0u32;
     let mut hits = Vec::new();
     let mut skip = offset;
@@ -660,7 +655,7 @@ pub fn word_study(entry: &Entry, strong: &str, lemma: &str, gloss: &str, lexicon
 
 /// A search with Strong's numbers, lemmas, morphology or operators, across modules.
 pub fn advanced_search(entries: &[Arc<Entry>], node: &grtb::query::Node, books: &[u8], offset: u32, limit: u32) -> Result<SearchView, String> {
-    let limit = limit.clamp(1, 200) as usize;
+    let limit = limit.clamp(1, MOST_HITS) as usize;
     // Which module, which verse, and the positions of the words that made it.
     let mut all: Vec<(usize, grtb::query::Matches)> = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
@@ -677,7 +672,10 @@ pub fn advanced_search(entries: &[Arc<Entry>], node: &grtb::query::Node, books: 
         hits.push(HitView { module: entry.info.abbreviation.clone(), book: osis_of(b), chapter: c, verse: v, text, marks });
     }
     let mut terms = Vec::new();
-    grtb::query::text_terms(node, entries.first().map(|e| e.info.language.as_str()).unwrap_or("en"), &mut terms);
+    // Each language folds the words its own way.
+    for entry in entries {
+        grtb::query::text_terms(node, &entry.info.language, &mut terms);
+    }
     Ok(SearchView { total, hits, terms })
 }
 
@@ -741,6 +739,44 @@ mod tests {
         let long = passage(&vul, Ref::parse("Gen.1.30").unwrap(), Ref::parse("Gen.2.2").unwrap(), 50).unwrap();
         assert_eq!(long.iter().map(|v| (v.chapter, v.verse)).collect::<Vec<_>>(), [(1, 30), (1, 31), (2, 1), (2, 2)]);
         assert_eq!(passage(&vul, Ref::parse("Gen.1.1").unwrap(), Ref::parse("Gen.50.26").unwrap(), 10).unwrap().len(), 10);
+    }
+
+    #[test]
+    fn the_septuagint_keeps_its_lettered_verses() {
+        let lib = library();
+        let lxx = lib.get("LXX").unwrap();
+        let prayers = lxx.with(|m| m.verse(book_index("Esth").unwrap(), 4, 17)).unwrap().unwrap();
+        assert!(prayers.chars().count() > 2000, "{prayers}");
+        // The prologue of the Lamentations stands above the first verse.
+        let lamentations = lxx.with(|m| m.chapter(book_index("Lam").unwrap(), 1)).unwrap();
+        assert!(lamentations.titles.iter().any(|t| t.verse == 1 && t.text.starts_with("ΚΑΙ ἐγένετο μετὰ τὸ αἰχμαλωτισθῆναι")));
+    }
+
+    #[test]
+    fn verses_a_module_keeps_in_another_chapter_are_read_and_compared() {
+        let lib = library();
+        let r = |t: &str| Ref::parse(t).unwrap();
+        // The doxology of Romans closes chapter 14 in WEBC and chapter 16 in the others.
+        let end = passage(&lib.get("WEBC").unwrap(), r("Rom.16.22"), r("Rom.16.27"), 50).unwrap();
+        let canon: Vec<&str> = end.iter().map(|v| v.canon.as_str()).collect();
+        for verse in 25..=27 {
+            assert!(canon.contains(&format!("Rom.16.{verse}").as_str()), "{canon:?}");
+        }
+        // Sirach is counted differently inside its chapters.
+        let sirach = passage(&lib.get("DRA").unwrap(), r("Sir.24.34"), r("Sir.24.34"), 5).unwrap();
+        assert!(sirach.iter().any(|v| v.verse == 47), "{sirach:?}");
+    }
+
+    #[test]
+    fn a_search_gives_every_hit_of_a_book_and_folds_its_words_for_each_language() {
+        let lib = library();
+        let both = [lib.get("WEBC").unwrap(), lib.get("VUL").unwrap()];
+        let genesis = [book_index("Gen").unwrap()];
+        let view = search(&both[..1], "and", &genesis, 0, 2000).unwrap();
+        assert!(view.total > 200 && view.hits.len() as u32 == view.total, "{} of {}", view.hits.len(), view.total);
+        let node = grtb::query::parse("(jesus OR ejus) AND NOT zzz").unwrap();
+        let terms = advanced_search(&both, &node, &[], 0, 10).unwrap().terms;
+        assert!(["jesus", "ejus", "iesus", "eius"].iter().all(|w| terms.iter().any(|t| t == w)), "{terms:?}");
     }
 
     fn with_packs() -> Option<Library> {

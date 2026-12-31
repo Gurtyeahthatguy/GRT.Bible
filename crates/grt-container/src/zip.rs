@@ -67,9 +67,15 @@ fn deflate(data: &[u8]) -> std::io::Result<Vec<u8>> {
     encoder.finish()
 }
 
-fn inflate(data: &[u8]) -> std::io::Result<Vec<u8>> {
+/// No archive this reads expands past this many bytes.
+const EXPANDED_LIMIT: usize = 512 * 1024 * 1024;
+
+fn inflate(data: &[u8], limit: usize) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::new();
-    DeflateDecoder::new(data).read_to_end(&mut out)?;
+    DeflateDecoder::new(data).take(limit as u64 + 1).read_to_end(&mut out)?;
+    if out.len() > limit {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "the archive expands past any GRT document"));
+    }
     Ok(out)
 }
 
@@ -152,6 +158,7 @@ pub fn write_archive(mut entries: Vec<Entry>) -> std::io::Result<Vec<u8>> {
 pub fn read_archive(bytes: &[u8]) -> std::io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
     let mut cursor = 0usize;
+    let mut left = EXPANDED_LIMIT;
 
     let u16_at = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
     let u32_at = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
@@ -182,7 +189,7 @@ pub fn read_archive(bytes: &[u8]) -> std::io::Result<Vec<Entry>> {
 
         let data = match method {
             METHOD_STORE => payload.to_vec(),
-            METHOD_DEFLATE => inflate(payload)?,
+            METHOD_DEFLATE => inflate(payload, left)?,
             other => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -191,9 +198,44 @@ pub fn read_archive(bytes: &[u8]) -> std::io::Result<Vec<Entry>> {
             }
         };
 
+        if crc32(&data) != u32_at(bytes, cursor + 14) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{name} is damaged")));
+        }
+
+        left = left.saturating_sub(data.len());
         entries.push(Entry { name, data });
         cursor = data_end;
     }
 
+    // The directory at the end lists the same parts, so none was lost or renamed on the way.
+    let mut listed = Vec::new();
+    while cursor + 46 <= bytes.len() && u32_at(bytes, cursor) == SIGNATURE_CENTRAL {
+        let name_end = cursor + 46 + u16_at(bytes, cursor + 28) as usize;
+        let name = bytes.get(cursor + 46..name_end).unwrap_or_default();
+        listed.push(String::from_utf8_lossy(name).into_owned());
+        cursor = name_end + u16_at(bytes, cursor + 30) as usize + u16_at(bytes, cursor + 32) as usize;
+    }
+    if !listed.iter().eq(entries.iter().map(|e| &e.name)) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "the archive is damaged or cut short"));
+    }
+
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_entry_that_expands_past_the_limit_is_refused() {
+        let packed = deflate(&vec![0u8; 100_000]).unwrap();
+        assert_eq!(inflate(&packed, 100_000).unwrap().len(), 100_000);
+        assert!(inflate(&packed, 99_999).is_err());
+    }
+
+    #[test]
+    fn an_archive_comes_back_as_it_went_in() {
+        let entries = vec![Entry::new(README_NAME, "read me"), Entry::new("content/a.json", vec![b'x'; 5000])];
+        assert_eq!(read_archive(&write_archive(entries.clone()).unwrap()).unwrap(), entries);
+    }
 }

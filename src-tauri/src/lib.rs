@@ -10,6 +10,7 @@ mod print;
 mod store;
 mod videos;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 
@@ -39,6 +40,8 @@ struct AppState {
     origins: Mutex<std::collections::BTreeMap<String, Origin>>,
     user: Mutex<UserData>,
     videos: RwLock<Videos>,
+    /// Held while word indexes are built, so two searches never write the same one.
+    indexing: Mutex<()>,
     notices: Vec<String>,
 }
 
@@ -167,18 +170,25 @@ struct LibraryGroup {
 async fn library_search(app: AppHandle, query: String, module: Option<String>, offset: u32, limit: u32) -> Result<Vec<LibraryGroup>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let lib = read_lock(&state.library);
-        let entries: Vec<_> = match &module {
-            Some(m) => vec![lib.get(m)?],
-            None => ["commentary", "dictionary", "book"].iter().flat_map(|k| lib.kind(k)).collect(),
+        let entries: Vec<_> = {
+            let lib = read_lock(&state.library);
+            match &module {
+                Some(m) => vec![lib.get(m)?],
+                None => ["commentary", "dictionary", "book"].iter().flat_map(|k| lib.kind(k)).collect(),
+            }
         };
         let limit = limit.clamp(1, 100);
         // Each pack has its own index: missing ones are built side by side, then searched one by one, which is faster than together.
         let size = |entry: &std::sync::Arc<library::Entry>| std::fs::metadata(&entry.path).map(|m| m.len()).unwrap_or(0);
-        let indexes = grtb::index::in_parallel(&entries, size, |entry| {
-            let path = library::index_path(&state.paths.indexes, entry);
-            entry.with(|m| grtb::index::EntryIndex::open_or_build(m, &path))
+        // Building reads the pack through a connection of its own, so the reader can go on using it, and one search builds at a time.
+        let path = |entry: &std::sync::Arc<library::Entry>| library::index_path(&state.paths.indexes, entry);
+        let missing = entries.iter().any(|entry| grtb::index::EntryIndex::open(&path(entry)).is_none());
+        let building = missing.then(|| state.indexing.lock().unwrap_or_else(|e| e.into_inner()));
+        let indexes = grtb::index::in_parallel(&entries, size, |entry| match grtb::index::EntryIndex::open(&path(entry)) {
+            Some(index) => Ok(index),
+            None => grtb::index::EntryIndex::open_or_build(&grtb::module::Module::open(&entry.path)?, &path(entry)),
         });
+        drop(building);
         let mut groups = Vec::new();
         for (entry, index) in entries.iter().zip(indexes) {
             let index = index?;
@@ -526,12 +536,13 @@ fn votd(day: u32) -> (String, String) {
 }
 
 #[tauri::command]
-fn user_save(state: Shared, mut data: UserData) -> Result<(), String> {
+fn user_save(state: Shared, mut data: UserData) -> Result<BTreeMap<String, u64>, String> {
     let mut user = state.user.lock().unwrap_or_else(|e| e.into_inner());
     grtb::merge::stamp(&user, &mut data, store::now_ms());
     state.store.save_user(&data)?;
+    let dates = data.notes.iter().map(|n| (n.id.clone(), n.modified)).collect();
     *user = data;
-    Ok(())
+    Ok(dates)
 }
 
 #[tauri::command]
@@ -543,10 +554,12 @@ fn user_export(app: AppHandle, state: Shared, path: String) -> Result<(), String
 #[tauri::command]
 fn user_import(app: AppHandle, state: Shared, path: String) -> Result<UserData, String> {
     let bytes = picked::read(&app, &path)?;
-    let data = UserData::from_archive(&bytes)?;
+    let mut data = UserData::from_archive(&bytes)?;
+    let mut user = state.user.lock().unwrap_or_else(|e| e.into_inner());
+    grtb::merge::revive(&user, &mut data, store::now_ms());
     state.store.backup()?;
     state.store.save_user(&data)?;
-    *state.user.lock().unwrap_or_else(|e| e.into_inner()) = data.clone();
+    *user = data.clone();
     Ok(data)
 }
 
@@ -576,8 +589,9 @@ fn user_backups(state: Shared) -> Vec<store::Backup> {
 /// Puts a kept copy back, after keeping a copy of the data it replaces.
 #[tauri::command]
 fn user_restore(state: Shared, name: String) -> Result<UserData, String> {
-    let data = state.store.read_backup(&name)?;
+    let mut data = state.store.read_backup(&name)?;
     let mut user = state.user.lock().unwrap_or_else(|e| e.into_inner());
+    grtb::merge::revive(&user, &mut data, store::now_ms());
     state.store.backup()?;
     state.store.save_user(&data)?;
     *user = data.clone();
@@ -983,7 +997,7 @@ fn build_state(app: &AppHandle) -> Result<AppState, String> {
         imported_catalog: data.join("videos.grt"),
         indexes: resolver.app_cache_dir().unwrap_or_else(|_| data.join("cache")).join("index"),
     };
-    let store = Store { user_file: data.join("user.grt"), settings_file: config.join("settings.json"), origins_file: data.join("origins.json") };
+    let store = Store { user_file: data.join("user.grt"), settings_file: config.join("settings.json"), origins_file: data.join("origins.json"), locked: Default::default() };
 
     let origins = store.load_origins();
     let (library, problems) = Library::load(&[(paths.bundled_modules.clone(), true), (paths.imported_modules.clone(), false)], &origins);
@@ -1000,6 +1014,7 @@ fn build_state(app: &AppHandle) -> Result<AppState, String> {
         origins: Mutex::new(origins),
         user: Mutex::new(user),
         videos: RwLock::new(videos),
+        indexing: Mutex::new(()),
         notices,
     })
 }

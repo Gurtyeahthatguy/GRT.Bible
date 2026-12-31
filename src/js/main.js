@@ -8,11 +8,11 @@ import { openNavigator } from './navigator.js';
 import { closeOverlay, isOpen, toast } from './overlay.js';
 import { openPalette } from './palette.js';
 import { libraryTabs, renderLibrary } from './library.js';
-import { askAboutVideos, openPreferences } from './preferences.js';
+import { askAboutVideos, renderPreferences } from './preferences.js';
 import { closePrint, openPrint, printPreviewOpen } from './print.js';
 import { renderChapter, renderInterlinear, renderParallel } from './reader.js';
 import { buildSheet } from './sheet.js';
-import { compareOsis, formatReference, splitOsis } from './reference.js';
+import { canonRuns, compareOsis, formatReference, splitOsis } from './reference.js';
 import { renderSearch } from './search.js';
 import { applyAppearance, HIGHLIGHT_COLORS, normalise } from './settings.js';
 import { renderStudy, STUDY_TABS } from './study.js';
@@ -103,9 +103,15 @@ function newId(prefix) {
 
 // Saving
 
+/** Saves, and gives the notes the dates the backend put on them. */
+async function saveUser() {
+  const dates = await api.saveUser(state.user);
+  for (const n of state.user.notes) if (dates?.[n.id]) n.modified = dates[n.id];
+}
+
 const saveUserSoon = debounce(async () => {
   try {
-    await api.saveUser(state.user);
+    await saveUser();
   } catch (error) {
     toast(`Your data could not be saved: ${error}`, 6000);
   }
@@ -125,7 +131,7 @@ function setSetting(key, value) {
   applyAppearance(state.settings);
   saveSettingsSoon();
   if (['layout', 'verseNumbers', 'titles', 'sourceNotes', 'original', 'syntax', 'redLetters'].includes(key)) render();
-  if (key === 'summaries' && state.data) openPlace(state.module, state.book, state.chapter);
+  if (key === 'summaries' && state.data) reopen();
   if (key === 'filters') refilter();
   if (key === 'videos') {
     $('#btn-videos').hidden = state.settings.videos !== true;
@@ -325,7 +331,7 @@ function render() {
   }
   const head = content.querySelector?.('.chapter-head');
   if (head) {
-    head.append(h('button', { type: 'button', class: 'quiet immersive-toggle', 'aria-label': 'Immersive reading', title: 'Immersive reading (F11)', onclick: () => immersive.toggle() }, '⛶'));
+    head.append(h('button', { type: 'button', class: 'quiet immersive-toggle', 'aria-label': 'Immersive reading', title: state.platform === 'android' ? 'Immersive reading' : 'Immersive reading (F11)', onclick: () => immersive.toggle() }, '⛶'));
   }
   const next = state.data.next;
   if (next && !state.words && !state.parallel) {
@@ -388,9 +394,10 @@ function differencesToggle() {
   return h('label', { class: 'check differences', title: 'Mark the words that part from the first column, in translations of the same language' }, box, h('span', {}, 'Differences'));
 }
 
+/** Opens the chapter again where the reader is; at the very top, its heading stays in view. */
 function reopen() {
-  const found = topVerse();
-  openPlace(state.module, state.book, state.chapter, found?.verse ?? null, null, { offset: found?.offset ?? 0 });
+  const found = $('#reader').scrollTop > 0 ? topVerse() : null;
+  return openPlace(state.module, state.book, state.chapter, found?.verse ?? null, null, { offset: found?.offset ?? 0 });
 }
 
 // Selection
@@ -512,7 +519,7 @@ function showSelection() {
     h('button', {
       onclick: () => {
         const phrase = state.phrase && verses.length === 1 && state.phrase.verse === first.verse ? state.phrase.quote : '';
-        const note = { id: newId('n'), start: first.canon, end: last.canonEnd, text: '', tags: [], links: [], quote: phrase, module: phrase ? state.module : '' };
+        const note = { id: newId('n'), ...canonRuns(verses)[0], text: '', tags: [], links: [], quote: phrase, module: phrase ? state.module : '' };
         state.phrase = null;
         state.user.notes.push(note);
         saveUserSoon();
@@ -540,7 +547,7 @@ function showSelection() {
     h('button', {
       title: 'Learn these verses by heart, with a review that comes back as you need it',
       onclick: () => {
-        const added = memorise(state.user, first.canon, last.canonEnd);
+        const added = canonRuns(verses).filter((run) => memorise(state.user, run.start, run.end)).length;
         if (added) saveUserSoon();
         toast(added ? 'Added to Study › Review.' : 'Already in Study › Review.');
         if (state.panel === 'study') refreshPanel();
@@ -578,18 +585,27 @@ function clearSelection() {
 
 /** Highlights with the selected verses taken out: one that runs past them keeps its parts on either side. */
 export function cutHighlights(highlights, order, first, last) {
-  const start = first.canon;
-  const end = last.canonEnd;
-  const before = order[order.indexOf(first) - 1]?.canonEnd;
-  const after = order[order.indexOf(last) + 1]?.canon;
+  const chosen = order.slice(order.indexOf(first), order.indexOf(last) + 1);
+  return canonRuns(chosen).reduce((kept, run) => cutRun(kept, order, run), highlights);
+}
+
+function cutRun(highlights, order, { start, end }) {
+  const [a, b] = [splitOsis(start), splitOsis(end)];
   const out = [];
   for (const x of highlights) {
-    if (compareOsis(x.end, start) < 0 || compareOsis(x.start, end) > 0) {
+    // One saved backwards by an earlier version showed nowhere; it is found by its two ends.
+    const [from, to] = compareOsis(x.start, x.end) <= 0 ? [x.start, x.end] : [x.end, x.start];
+    if (compareOsis(to, start) < 0 || compareOsis(from, end) > 0) {
       out.push(x);
       continue;
     }
-    if (before && compareOsis(x.start, start) < 0) out.push({ ...x, end: before });
-    if (after && compareOsis(x.end, end) > 0) out.push({ ...x, start: after });
+    if (from !== x.start) continue;
+    const inside = (ref) => compareOsis(ref, from) >= 0 && compareOsis(ref, to) <= 0;
+    const before = a.verse > 1 ? `${a.book}.${a.chapter}.${a.verse - 1}` : order.map((v) => v.canonEnd).filter((r) => inside(r) && compareOsis(r, start) < 0).sort(compareOsis).pop();
+    const after = splitOsis(to).chapter === b.chapter ? `${b.book}.${b.chapter}.${b.verse + 1}`
+      : order.map((v) => v.canon).filter((r) => inside(r) && compareOsis(r, end) > 0).sort(compareOsis)[0] || `${b.book}.${b.chapter + 1}.1`;
+    if (before && compareOsis(from, start) < 0) out.push({ ...x, end: before });
+    if (compareOsis(to, end) > 0) out.push({ ...x, start: after });
   }
   return out;
 }
@@ -597,10 +613,10 @@ export function cutHighlights(highlights, order, first, last) {
 function highlight(color) {
   const verses = selectedVerses();
   if (!verses.length) return;
-  const start = verses[0].canon;
-  const end = verses[verses.length - 1].canonEnd;
+  // The same verses in another colour keep the name the reader gave them.
+  const runs = canonRuns(verses).map((run) => ({ ...run, category: state.user.highlights.find((x) => x.start === run.start && x.end === run.end)?.category }));
   state.user.highlights = cutHighlights(state.user.highlights, state.data.verses, verses[0], verses[verses.length - 1]);
-  if (color) state.user.highlights.push({ start, end, color });
+  if (color) for (const { start, end, category } of runs) state.user.highlights.push({ start, end, color, ...(category ? { category } : {}) });
   saveUserSoon();
   render();
   refreshPanel();
@@ -705,6 +721,7 @@ function closeTopLayer() {
   if (!layerOpen() && immersive?.active()) immersive.toggle(false);
   else if (printPreviewOpen()) closePrint();
   else if (isOpen()) closeOverlay();
+  else if (isPage()) hidePanel();
   else if (state.selection.length) clearSelection();
   else if (state.panel) hidePanel();
 }
@@ -714,9 +731,10 @@ function syncBackButton() {
   const app = window.__TAURI__?.app;
   if (state.platform !== 'android' || !app?.onBackButtonPress) return;
   back.queue = back.queue.then(async () => {
-    if (layerOpen() && !back.listener) {
+    const open = layerOpen() || immersive?.active();
+    if (open && !back.listener) {
       back.listener = await app.onBackButtonPress(closeTopLayer);
-    } else if (!layerOpen() && back.listener) {
+    } else if (!open && back.listener) {
       const listener = back.listener;
       back.listener = null;
       await listener.unregister();
@@ -726,16 +744,59 @@ function syncBackButton() {
 
 // Panel
 
+// The tabs are pages of their own; on a wide window one can stand beside the text instead.
+
+const wideWindow = () => window.matchMedia?.('(min-width: 901px)').matches === true;
+const isPage = () => Boolean(state.panel) && !(state.settings.beside && wideWindow());
+
+/** What the page covers is out of reach of the keyboard and of a screen reader; the tabs never are. */
+function placePanel() {
+  const page = isPage();
+  $('#panel').classList.toggle('page', page);
+  document.body.classList.toggle('paged', page);
+  $('#reader').inert = page;
+  for (const group of $$('.toolbar .reading')) group.inert = page;
+  for (const [id, k] of PANEL_BUTTONS) {
+    if (state.panel === k) $(id).setAttribute('aria-current', 'page');
+    else $(id).removeAttribute('aria-current');
+  }
+}
+
+/** Back to the text, when a page stands in front of it. */
+function leavePage() {
+  if (isPage()) hidePanel();
+}
+
+/** Where the reader was on each page and what they had searched, for when they come back. */
+const visited = { tops: new Map(), query: '' };
+const pageName = () => `${state.panel}/${state.panel === 'library' ? state.libraryTab : state.panel === 'study' ? state.studyTab : ''}`;
+let shownPage = null;
+
+function rememberPage() {
+  const body = $('#panel .panel-body');
+  const typed = body?.querySelector('.search-input');
+  if (typed) visited.query = typed.value;
+  // A page still drawing has no place to remember.
+  if (!body || !shownPage) return;
+  visited.tops.set(shownPage, body.scrollTop);
+}
+
 async function showPanel(kind, options = {}) {
+  rememberPage();
+  shownPage = null;
   state.panel = kind;
   if (state.settings.panel !== kind) setSetting('panel', kind);
   const panel = $('#panel');
   panel.hidden = false;
   panel.classList.remove('wide');
   const body = h('div', { class: 'panel-body' });
-  const close = h('button', { class: 'quiet', 'aria-label': 'Close panel', onclick: hidePanel }, 'Close');
-  const titles = { search: 'Search', study: 'Study', videos: 'Videos', library: 'Library' };
-  const header = h('header', { class: 'panel-head' }, h('h2', {}, titles[kind]), close);
+  const place = h('button', { class: 'quiet place', onclick: () => {
+    setSetting('beside', !state.settings.beside);
+    showPanel(state.panel);
+  } }, state.settings.beside ? 'Full page' : 'Beside the text');
+  const close = state.settings.beside ? h('button', { class: 'quiet place', 'aria-label': 'Close panel', onclick: hidePanel }, 'Close') : null;
+  const titles = { search: 'Search', study: 'Study', videos: 'Videos', library: 'Library', settings: 'Settings' };
+  const header = h('header', { class: 'panel-head' }, h('h2', {}, titles[kind]), h('div', { class: 'row' }, place, close));
   const parts = [header];
   if (kind === 'library') {
     const tabs = libraryTabs(state.all);
@@ -755,23 +816,29 @@ async function showPanel(kind, options = {}) {
   if (kind === 'library' || kind === 'study') body.setAttribute('role', 'tabpanel');
   parts.push(body);
   clear(panel, parts);
+  placePanel();
   if (options.focusTab) panel.querySelector('[role="tab"][aria-selected="true"]')?.focus();
   if (kind === 'search') {
-    const input = renderSearch(body, ctx, options.initial || '');
+    const { input, ready } = renderSearch(body, ctx, options.initial || visited.query);
     input.focus();
+    await ready;
   } else if (kind === 'study') {
     await renderStudy(body, state.studyTab, ctx);
   } else if (kind === 'videos') {
     await renderVideos(body, ctx, options);
   } else if (kind === 'library') {
     await renderLibrary(body, state.libraryTab, libraryCtx, options);
+  } else if (kind === 'settings') {
+    renderPreferences(body, ctx);
   }
-  for (const [id, k] of PANEL_BUTTONS) {
-    $(id).setAttribute('aria-pressed', state.panel === k ? 'true' : 'false');
-  }
+  if (!body.isConnected) return;
+  shownPage = pageName();
+  // A page opened at something in particular shows that, not where the reader last was.
+  const plain = Object.keys(options).every((k) => k === 'focusTab');
+  if (plain && body.scrollTop === 0) body.scrollTop = visited.tops.get(shownPage) ?? 0;
 }
 
-const PANEL_BUTTONS = [['#btn-search', 'search'], ['#btn-study', 'study'], ['#btn-library', 'library'], ['#btn-videos', 'videos']];
+const PANEL_BUTTONS = [['#btn-read', null], ['#btn-search', 'search'], ['#btn-study', 'study'], ['#btn-library', 'library'], ['#btn-videos', 'videos'], ['#btn-settings', 'settings']];
 
 // Redraws the tab that asked, never one the reader has moved to since.
 let refreshTab = null;
@@ -788,24 +855,24 @@ const refreshPanelSoon = debounce(() => refreshPanel(), 250);
 function hidePanel() {
   const kind = state.panel;
   const hadFocus = $('#panel').contains(document.activeElement);
+  rememberPage();
+  shownPage = null;
   state.panel = null;
   if (state.settings.panel !== null) setSetting('panel', null);
   $('#panel').hidden = true;
-  $('#reader').inert = false;
-  $('header.toolbar').inert = false;
-  for (const [id] of PANEL_BUTTONS) $(id).setAttribute('aria-pressed', 'false');
+  placePanel();
   // The focus was in the panel, which is gone: it goes back to the button that opened it.
   const opener = PANEL_BUTTONS.find(([, k]) => k === kind);
   if (hadFocus) $(opener ? opener[0] : '#reader').focus();
 }
 
 function togglePanel(kind, options) {
-  if (state.panel === kind) hidePanel();
-  else showPanel(kind, options);
+  if (state.panel !== kind) showPanel(kind, options);
+  else if (!isPage()) hidePanel();
 }
 
 function refreshPanel() {
-  if (state.panel && state.panel !== 'search') showPanel(state.panel);
+  if (state.panel && state.panel !== 'search' && state.panel !== 'settings') showPanel(state.panel);
 }
 
 // The context panels and dialogs work through
@@ -818,7 +885,7 @@ const ctx = {
   setSetting,
   user: () => state.user,
   saveUser: () => saveUserSoon(),
-  flushUser: () => api.saveUser(state.user),
+  flushUser: () => saveUser(),
   replaceUser: (data) => {
     state.user = normaliseUser(data);
     render();
@@ -828,7 +895,10 @@ const ctx = {
     render();
     refreshPanel();
   },
-  openPlace: (module, book, chapter, verse, verseEnd) => openPlace(module, book, chapter, verse, verseEnd, { select: Boolean(verseEnd) }),
+  openPlace: (module, book, chapter, verse, verseEnd) => {
+    leavePage();
+    return openPlace(module, book, chapter, verse, verseEnd, { select: Boolean(verseEnd) });
+  },
   place: () => ({ book: state.book, chapter: state.chapter }),
   testament: (osis) => BY_OSIS.get(osis)?.testament,
   placeLabel: (place, verseEnd = null, module = moduleInfo()) => {
@@ -848,7 +918,7 @@ const ctx = {
   focus: () => focusRef(),
   selectionRange: () => {
     const verses = selectedVerses();
-    return verses.length ? { start: verses[0].canon, end: verses[verses.length - 1].canonEnd, label: selectionLabel(verses) } : null;
+    return verses.length ? { ...canonRuns(verses)[0], label: selectionLabel(verses) } : null;
   },
   openRange: (start, end) => openRange(start, end),
   openEntry: (module, key, id = null) => {
@@ -859,7 +929,7 @@ const ctx = {
     state.studyTab = tab;
     if (section) openSection(section);
     closeOverlay();
-    showPanel('study');
+    showPanel('study', section ? { section } : {});
   },
   openLibrary: (tab, options) => {
     state.libraryTab = tab;
@@ -870,7 +940,7 @@ const ctx = {
   studyWord: (focus) => {
     state.wordFocus = focus;
     state.libraryTab = 'word';
-    showPanel('library');
+    showPanel('library', { word: focus });
   },
   wordFocus: () => state.wordFocus,
   search: (query) => showPanel('search', { initial: query }),
@@ -881,13 +951,12 @@ const ctx = {
     setModules(info.modules);
     if (state.panel === 'library') refreshLibrarySoon();
     fillModulePicker();
-    const target = abbreviation && moduleInfo(abbreviation) ? abbreviation : moduleInfo(state.module) ? state.module : state.modules[0].abbreviation;
+    const target = abbreviation && moduleInfo(abbreviation) ? abbreviation : moduleInfo(state.module) ? state.module : state.modules[0]?.abbreviation;
+    if (!target) return;
     const found = topVerse();
-    if (found && target !== state.module) {
-      await openCanon(found.canon, target);
-    } else {
-      await openPlace(target, state.book, state.chapter);
-    }
+    if (target === state.module) await reopen();
+    else if (found) await openCanon(found.canon, target);
+    else await openPlace(target, state.book, state.chapter);
   },
 };
 
@@ -907,7 +976,9 @@ function chapterVideoIds() {
   return [...ids];
 }
 
-async function openRange(start, end) {
+/** Opens a passage and selects it; `stay` keeps the page the reader is on. */
+async function openRange(start, end, { stay = false } = {}) {
+  if (!stay) leavePage();
   const [a, b] = await api.resolve(state.module, [start, end]);
   if (!a) {
     toast(`${state.module} does not contain this passage.`);
@@ -920,14 +991,10 @@ async function openRange(start, end) {
 /** The library sees every module, Bibles included. */
 const libraryCtx = {
   ...ctx,
-  // On a phone the panel covers the text, so opening a passage closes it.
-  openRange: async (start, end) => {
-    await openRange(start, end);
-    if (window.matchMedia?.('(max-width: 640px)').matches) hidePanel();
-  },
   modules: () => state.all,
   bookName: (osis) => bookName(moduleInfo(), osis),
   hasSelection: () => state.selection.length > 0,
+  moveTo: (ref) => openRange(ref, ref, { stay: true }),
   refreshLibrary: () => refreshLibrarySoon(),
 };
 
@@ -959,13 +1026,14 @@ function print(initial = null) {
     bookNames: parallelModules ? parallelModules.map((m) => bookName(m, state.book)) : null,
     label: (first, last) => formatReference(info.language, state.book, state.chapter, first, state.chapter, last, own?.abbrev),
     verseLabels,
+    // The journal goes by the dates the backend puts on the notes.
+    dated: () => saveUser(),
     sheet: () => {
       const verses = selectedVerses();
       const all = state.data.verses;
-      const range = verses.length
-        ? { start: verses[0].canon, end: verses[verses.length - 1].canonEnd, title: selectionLabel(verses) }
-        : { start: all[0]?.canon, end: all[all.length - 1]?.canonEnd || all[all.length - 1]?.canon, title: `${bookName(info, state.book)} ${state.chapter}` };
-      return buildSheet(libraryCtx, range);
+      return buildSheet(libraryCtx, verses.length
+        ? { runs: canonRuns(verses), title: selectionLabel(verses) }
+        : { runs: canonRuns(all), title: `${bookName(info, state.book)} ${state.chapter}` });
     },
   }, state.settings.print, (value) => setSetting('print', value));
 }
@@ -991,14 +1059,17 @@ function palette() {
       const own = moduleInfo().books.find((b) => b.osis === osis);
       const chapter = Math.min(reference.chapter, own ? own.chapters : reference.chapter);
       const sameChapterEnd = reference.chapterEnd === null || reference.chapterEnd === reference.chapter;
-      openPlace(state.module, osis, chapter, reference.verse, sameChapterEnd ? reference.verseEnd : null, { select: reference.verse !== null });
+      // A passage that runs into the next chapter is selected to the end of this one.
+      const verseEnd = sameChapterEnd ? reference.verseEnd : reference.verse !== null ? Infinity : null;
+      leavePage();
+      openPlace(state.module, osis, chapter, reference.verse, verseEnd, { select: reference.verse !== null });
     },
     onSearch: (text) => showPanel('search', { initial: text }),
   });
 }
 
 function bind() {
-  immersive = setupImmersive({ reader: $('#reader'), settings: () => state.settings, data: () => state.data, module: () => moduleInfo(), next: () => goRelative('next') });
+  immersive = setupImmersive({ reader: $('#reader'), settings: () => state.settings, data: () => state.data, module: () => moduleInfo(), next: () => goRelative('next'), changed: syncBackButton });
   $('#btn-prev').addEventListener('click', () => goRelative('prev'));
   $('#btn-next').addEventListener('click', () => goRelative('next'));
   $('#btn-location').addEventListener('click', () =>
@@ -1006,8 +1077,14 @@ function bind() {
   $('#module-picker').addEventListener('change', async (e) => {
     const target = e.target.value;
     const found = topVerse();
-    if (found) await openCanon(found.canon, target);
-    else await openPlace(target, state.book, state.chapter);
+    try {
+      if (found) await openCanon(found.canon, target);
+      else await openPlace(target, state.book, state.chapter);
+    } catch (error) {
+      toast(String(error), 5000);
+    }
+    // The picker names the translation on the page, also when the other one could not open.
+    if (state.module) e.target.value = state.module;
   });
   $('#btn-words').addEventListener('click', () => {
     setSetting('interlinear', !state.settings.interlinear);
@@ -1029,7 +1106,8 @@ function bind() {
   $('#btn-study').addEventListener('click', () => togglePanel('study'));
   $('#btn-library').addEventListener('click', () => togglePanel('library'));
   $('#btn-videos').addEventListener('click', () => togglePanel('videos'));
-  $('#btn-settings').addEventListener('click', () => openPreferences(ctx));
+  $('#btn-settings').addEventListener('click', () => togglePanel('settings'));
+  $('#btn-read').addEventListener('click', leavePage);
 
   const reader = $('#reader');
   reader.addEventListener('scroll', trackPosition);
@@ -1139,6 +1217,7 @@ function bind() {
     }
     if (event.key === 'F11') {
       event.preventDefault();
+      leavePage();
       immersive.toggle();
       return;
     }
@@ -1159,7 +1238,9 @@ function bind() {
       return;
     }
     if (ctrl && key === 'c' && !typing) {
-      if (!textSelection() && state.selection.length) {
+      // Words selected in a commentary or a note are what the reader wants, not the verses.
+      const own = window.getSelection();
+      if (state.selection.length && (!own || own.isCollapsed)) {
         event.preventDefault();
         copySelection();
       }
@@ -1170,7 +1251,7 @@ function bind() {
       setSetting('fontSize', state.settings.fontSize + (event.key === '-' ? -1 : 1));
       return;
     }
-    if (typing || ctrl || event.altKey) return;
+    if (typing || ctrl || event.altKey || isPage()) return;
     if (!event.target.closest?.('button, a, summary') && immersive.key(event)) {
       event.preventDefault();
       return;
@@ -1194,19 +1275,9 @@ function bind() {
     saveSettingsSoon.flush();
   });
 
-  // On a phone the panel covers the text and the toolbar, so a screen reader must not read them behind it.
-  const narrow = window.matchMedia?.('(max-width: 640px)');
-  const syncCovered = () => {
-    const covered = !$('#panel').hidden && Boolean(narrow?.matches);
-    $('#reader').inert = covered;
-    $('header.toolbar').inert = covered;
-  };
-  const layers = new MutationObserver(() => {
-    syncBackButton();
-    syncCovered();
-  });
+  const layers = new MutationObserver(syncBackButton);
   for (const id of ['#overlay', '#selection-bar', '#panel']) layers.observe($(id), { attributes: true, attributeFilter: ['hidden'] });
-  narrow?.addEventListener?.('change', syncCovered);
+  window.matchMedia?.('(min-width: 901px)').addEventListener?.('change', placePanel);
   window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', () => applyAppearance(state.settings));
 }
 
@@ -1243,7 +1314,9 @@ export async function boot() {
     try {
       const [place] = await api.resolve(module, [current.ref]);
       if (place) {
-        await openPlace(module, place.book, place.chapter, place.verse, null, { offset: current.offset || 0 });
+        // At the start of a chapter its heading shows too.
+        const top = place.verse === 1 && !current.offset;
+        await openPlace(module, place.book, place.chapter, top ? null : place.verse, null, { offset: current.offset || 0 });
         opened = true;
       }
     } catch {
@@ -1255,7 +1328,8 @@ export async function boot() {
     await openPlace(module, first, 1);
   }
   if (state.settings.videos === null) askAboutVideos(ctx);
-  const panel = state.settings.panel;
+  // The program opens on the text; a panel beside it comes back.
+  const panel = state.settings.beside && wideWindow() ? state.settings.panel : null;
   if (panel === 'study' || panel === 'search' || panel === 'library' || (panel === 'videos' && state.settings.videos)) showPanel(panel);
   // The home-screen widget gets its days once the page is drawn.
   setTimeout(() => feedWidget(ctx).catch(() => {}), 2000);

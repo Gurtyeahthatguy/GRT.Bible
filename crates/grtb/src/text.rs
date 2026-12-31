@@ -54,6 +54,19 @@ fn fold_char(ch: char, latin: bool, out: &mut String) {
     }
 }
 
+/// A folded Greek text for showing: folding makes every sigma the same letter, and the one closing a word is written ς.
+pub fn final_sigmas(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut inside = false;
+    while let Some(c) = chars.next() {
+        let ends = !chars.peek().is_some_and(|n| n.is_alphanumeric());
+        out.push(if c == 'σ' && inside && ends { 'ς' } else { c });
+        inside = c.is_alphanumeric();
+    }
+    out
+}
+
 /// A printed word without the punctuation around it; vowel points and accents stay.
 pub fn bare(word: &str) -> String {
     let keep = |c: char| c.is_alphanumeric() || is_combining_mark(c);
@@ -101,6 +114,12 @@ fn tokens(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_closes_with_its_own_sigma() {
+        assert_eq!(final_sigmas("αβυσσοσ"), "αβυσσος");
+        assert_eq!(final_sigmas("ιησουσ χριστοσ, σ"), "ιησους χριστος, σ");
+    }
 
     #[test]
     fn folding_a_character_at_a_time_matches_the_whole_text() {

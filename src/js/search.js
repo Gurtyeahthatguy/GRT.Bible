@@ -62,7 +62,8 @@ export function renderSearch(container, ctx, initial = '') {
     const module = ctx.module();
     if (part.value === 'book') return [ctx.place().book];
     if (part.value === 'all') return [];
-    return module.books.filter((b) => ctx.testament(b.osis) === part.value).map((b) => b.osis);
+    const books = scope.value === 'all' ? ctx.modules().flatMap((m) => m.books) : module.books;
+    return [...new Set(books.map((b) => b.osis))].filter((osis) => ctx.testament(osis) === part.value);
   };
 
   // Commentaries, dictionaries and books: the first matches of each, and more on request.
@@ -77,11 +78,11 @@ export function renderSearch(container, ctx, initial = '') {
     }
     if (ticket !== asked) return;
     clear(results);
-    const terms = query.split(/\s+/).map((w) => w.replace(/"/g, '')).filter(Boolean);
     const total = groups.reduce((n, g) => n + g.total, 0);
     status.textContent = total ? `${total} ${total === 1 ? 'entry' : 'entries'} in ${groups.length} ${groups.length === 1 ? 'module' : 'modules'}` : 'Nothing found in the commentaries, dictionaries and books.';
     for (const group of groups) {
       const module = ctx.allModules().find((m) => m.abbreviation === group.module);
+      const terms = foldWithMap(query, module?.language).folded.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
       const list = h('ol', { class: 'results' });
       const addHits = (hits) => list.append(...hits.map((hit) => h('li', {},
         h('button', {
@@ -119,22 +120,30 @@ export function renderSearch(container, ctx, initial = '') {
   // The reader's own notes, searched here: their words, tags and the words they quote.
   const runNotes = async (query, ticket) => {
     const terms = query.toLowerCase().split(/\s+/).map((w) => w.replace(/"/g, '')).filter(Boolean).map((w) => foldWithMap(w).folded);
-    const found = ctx.user().notes.filter((note) => {
-      const text = foldWithMap(`${note.text || ''} ${(note.tags || []).map((t) => `#${t}`).join(' ')} ${note.quote || ''}`).folded;
+    const all = ctx.user().notes;
+    const module = ctx.module();
+    const spots = all.length ? await api.resolve(module.abbreviation, all.map((n) => n.start)).catch(() => []) : [];
+    const kept = all.map((note, i) => [note, spots[i]]).filter(([note, place]) => {
+      const name = place ? `${ctx.placeLabel(place)} ${module.books.find((b) => b.osis === place.book)?.name || ''}` : '';
+      const text = foldWithMap(`${note.text || ''} ${(note.tags || []).map((t) => `#${t}`).join(' ')} ${note.quote || ''} ${name}`).folded;
       return terms.every((t) => text.includes(t.replace(/^#/, '')));
     });
-    const places = found.length ? await api.resolve(ctx.module().abbreviation, found.map((n) => n.start)).catch(() => []) : [];
+    const [found, places] = [kept.map(([n]) => n), kept.map(([, p]) => p)];
     if (ticket !== asked) return;
     clear(results, found.map((note, i) => h('li', {},
       h('button', { class: 'result', onclick: () => ctx.openRange(note.start, note.end) },
         h('span', { class: 'result-ref' }, places[i] ? ctx.placeLabel(places[i]) : note.start.replace(/\./g, ' ')),
-        h('span', { class: 'result-text' }, markTerms(note.text || '', terms))))));
+        h('span', { class: 'result-text' }, markTerms(note.text || '', terms, undefined, { anywhere: true }))))));
     status.textContent = found.length ? `${found.length} ${found.length === 1 ? 'note' : 'notes'}` : 'No note has these words.';
   };
 
   const run = async (append = false) => {
     const query = input.value.trim();
     if (!query) {
+      // A search still running has nothing left to answer.
+      asked++;
+      more.disabled = false;
+      last = null;
       clear(results);
       status.textContent = '';
       more.hidden = true;
@@ -154,11 +163,20 @@ export function renderSearch(container, ctx, initial = '') {
     if (!append) offset = 0;
     more.disabled = true;
     const modules = scope.value === 'all' ? [] : [ctx.module().abbreviation];
+    const chosen = books();
+    // No book at all would mean the whole Bible to the backend.
+    if (part.value !== 'all' && !chosen.length) {
+      clear(results);
+      more.disabled = false;
+      more.hidden = true;
+      status.textContent = `${ctx.module().abbreviation} has no ${part.value === 'OT' ? 'Old' : 'New'} Testament.`;
+      return;
+    }
     const full = !append && within.checked && effective ? `(${effective}) AND (${query})` : append ? effective : query;
     status.textContent = 'Searching…';
     let reply;
     try {
-      reply = await api.search(full, modules, books(), offset, PAGE);
+      reply = await api.search(full, modules, chosen, offset, PAGE);
     } catch (error) {
       if (ticket !== asked) return;
       status.textContent = `The search could not run: ${error}`;
@@ -222,6 +240,6 @@ export function renderSearch(container, ctx, initial = '') {
     h('div', { class: 'search-form' }, input, h('div', { class: 'row' }, scope, part), h('div', { class: 'row' }, withinLabel, save)),
     help, saved, status, results, more);
   drawSaved();
-  if (initial) run();
-  return input;
+  // `ready` ends when the first results are drawn, for a page that scrolls back to them.
+  return { input, ready: initial ? run() : Promise.resolve() };
 }

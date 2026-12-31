@@ -1,7 +1,7 @@
 /** The reader's own material: verse of the day, notes, highlights, bookmarks and history. */
 
 import { api, pickFile, pickSave } from './api.js';
-import { clear, h } from './dom.js';
+import { append, clear, foldWithMap, h } from './dom.js';
 import { liturgySection } from './liturgy.js';
 import { notesCanvas } from './graph.js';
 import { findPhrase } from './phrase.js';
@@ -26,8 +26,9 @@ export const STUDY_TABS = [
 ];
 
 export function dayOfYear(date = new Date()) {
-  const start = new Date(date.getFullYear(), 0, 1);
-  return Math.floor((date - start) / 86_400_000) + 1;
+  // Days counted in UTC are all as long, where a local one loses or gains an hour with summer time.
+  const [y, m, d] = [date.getFullYear(), date.getMonth(), date.getDate()];
+  return (Date.UTC(y, m, d) - Date.UTC(y, 0, 1)) / 86_400_000 + 1;
 }
 
 /** Labels and texts of internal references in the current translation. */
@@ -102,13 +103,16 @@ export function notesMarkdown(entries, { module, date }) {
     lines.push(`## ${headings[i]}`);
     if (note.id && note.start) lines.push(`<!-- grt-bible ${note.id} ${note.start} ${note.end || note.start} -->`);
     lines.push('');
-    if (text) lines.push(...text.split('\n').map((l) => `> ${l}`), '');
-    if (note.quote) lines.push(`**“${note.quote}”**`, '');
     const body = (note.text || '').trim();
+    if (text) lines.push(...text.split('\n').map((l) => `> ${l}`.trimEnd()), '');
+    // Without the verse, a quotation that begins the note would be taken for it.
+    else if (!note.quote && body.startsWith('>')) lines.push('>', '');
+    // An empty line of its kind says that one like it in the note is text.
+    if (note.quote || /^\*\*“.*”\*\*$/m.test(body.split('\n')[0])) lines.push(`**“${note.quote || ''}”**`, '');
     if (body) lines.push(body, '');
-    if (note.tags?.length) lines.push(`Tags: ${note.tags.map((t) => `#${t}`).join(' ')}`, '');
+    if (note.tags?.length || /^Tags:\s*(#|$)/m.test(body)) lines.push(`Tags: ${(note.tags || []).map((t) => `#${t}`).join(' ')}`.trimEnd(), '');
     const links = (note.links || []).filter((id) => heading.has(id));
-    if (links.length) lines.push(`Links: ${links.map((id) => `[[#${heading.get(id)}]]`).join(' ')}`, '');
+    if (links.length || /^Links:\s*(\[\[#|$)/m.test(body)) lines.push(`Links: ${links.map((id) => `[[#${heading.get(id)}]]`).join(' ')}`.trimEnd(), '');
   }
   return `${lines.join('\n').trimEnd()}\n`;
 }
@@ -122,7 +126,7 @@ export function parseNotesMarkdown(markdown) {
     const head = /^## (.+)$/.exec(line);
     // A heading followed by a marker starts a note; any other heading is text of the note.
     if (head && (MARKER.test((lines[i + 1] || '').trim()) || !current || !current.id)) {
-      current = { heading: head[1].trim(), id: null, start: null, end: null, quote: '', lines: [], tags: [], links: [] };
+      current = { heading: head[1].trim(), id: null, start: null, end: null, quote: '', quoteLine: '', verse: 'before', lines: [], tags: [], links: [] };
       blocks.push(current);
       continue;
     }
@@ -132,26 +136,36 @@ export function parseNotesMarkdown(markdown) {
       [, current.id, current.start, current.end] = marker;
       continue;
     }
-    // The verse quoted under the heading.
-    if (line.startsWith('> ') && !current.lines.some((l) => l.trim())) continue;
-    const quote = /^\*\*“(.*)”\*\*$/.exec(line.trim());
+    const started = current.lines.some((l) => l.trim());
+    // The verse quoted under the heading: one block, before anything of the note.
+    if (/^>( |$)/.test(line) && current.verse !== 'after' && !current.quote && !started) {
+      current.verse = 'inside';
+      continue;
+    }
+    if (current.verse === 'inside' || line.trim()) current.verse = 'after';
+    const quote = current.quoted || started ? null : /^\*\*“(.*)”\*\*$/.exec(line.trim());
     if (quote) {
+      current.quoted = true;
       current.quote = quote[1];
-      continue;
-    }
-    if (/^Tags:\s/.test(line)) {
-      current.tags = [...line.matchAll(/#([^\s#]+)/g)].map((m) => m[1]);
-      continue;
-    }
-    if (/^Links:\s/.test(line)) {
-      current.links = [...line.matchAll(/\[\[#([^\]]+)\]\]/g)].map((m) => m[1].trim());
+      if (quote[1]) current.quoteLine = line;
       continue;
     }
     current.lines.push(line);
   }
+  for (const b of blocks) {
+    // The note's own tags and links are the last lines of their kind; earlier ones are its text.
+    const take = (shape) => {
+      const at = b.lines.findLastIndex((l) => shape.test(l));
+      return at < 0 ? '' : b.lines.splice(at, 1)[0];
+    };
+    b.links = [...take(/^Links:\s*(\[\[#|$)/).matchAll(/\[\[#([^\]]+)\]\]/g)].map((m) => m[1].trim());
+    b.tags = [...take(/^Tags:\s*(#|$)/).matchAll(/#([^\s#]+)/g)].map((m) => m[1]);
+  }
   return blocks.map((b) => ({
     heading: b.heading, id: b.id, start: b.start, end: b.end, quote: b.quote, tags: b.tags, links: b.links,
     text: b.lines.join('\n').trim(),
+    // For a note that quotes no words, a line that looks like the quotation is its first.
+    whole: [b.quoteLine, ...b.lines].join('\n').trim(),
   }));
 }
 
@@ -167,9 +181,10 @@ export function mergeNotes(notes, parsed) {
     const links = block.links.map((h) => byHeading.get(h)).filter(Boolean);
     const existing = notes.find((n) => n.id === block.id);
     if (existing) {
-      const same = existing.text === block.text && existing.tags.join(' ') === block.tags.join(' ') && existing.links.join(' ') === links.join(' ');
+      const text = existing.quote ? block.text : block.whole;
+      const same = existing.text.trim() === text && existing.tags.join(' ') === block.tags.join(' ') && existing.links.join(' ') === links.join(' ');
       if (!same) {
-        Object.assign(existing, { text: block.text, tags: block.tags, links });
+        Object.assign(existing, { text, tags: block.tags, links });
         changed++;
       }
     } else {
@@ -187,9 +202,10 @@ function isoDate() {
 
 /** Whether a note matches what the reader typed in the filter: words of the text, the quote, the place or #tags. */
 export function noteMatches(note, label, query) {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const haystack = `${note.text} ${note.quote || ''} ${label}`.toLowerCase();
-  return words.every((w) => (w.startsWith('#') ? (note.tags || []).some((t) => t.toLowerCase() === w.slice(1)) : haystack.includes(w)));
+  const fold = (text) => foldWithMap(text).folded;
+  const words = fold(query).split(/\s+/).filter(Boolean);
+  const haystack = fold(`${note.text} ${note.quote || ''} ${label}`);
+  return words.every((w) => (w.startsWith('#') ? (note.tags || []).some((t) => fold(t) === w.slice(1)) : haystack.includes(w)));
 }
 
 let noteFilter = '';
@@ -242,14 +258,14 @@ async function notes(container, ctx) {
   const tags = [...new Set(user.notes.flatMap((n) => n.tags || []))].sort();
   const filter = h('input', { type: 'search', placeholder: 'Search your notes, or #tag', 'aria-label': 'Search your notes', value: noteFilter });
   const list = h('div', { class: 'note-list' });
-  container.append(filter, tags.length ? h('p', { class: 'tags' }, tags.map((t) => h('button', {
+  append(container, [filter, tags.length ? h('p', { class: 'tags' }, tags.map((t) => h('button', {
     type: 'button',
     class: 'tag',
     onclick: () => {
       filter.value = `#${t}`;
       filter.dispatchEvent(new Event('input'));
     },
-  }, `#${t}`))) : null, list);
+  }, `#${t}`))) : null, list]);
   const draw = () => {
     clear(list);
     const shown = sorted.map((note, i) => [note, described[i]]).filter(([note, d]) => noteMatches(note, d.label, noteFilter));
@@ -279,7 +295,7 @@ function importButton(ctx) {
         const changed = mergeNotes(ctx.user().notes, parsed);
         ctx.saveUser();
         ctx.refresh();
-        toast(changed ? `${changed} notes brought back.` : 'Nothing had changed.');
+        toast(changed ? `${changed} ${changed === 1 ? 'note' : 'notes'} brought back.` : 'Nothing had changed.');
       } catch (error) {
         toast(String(error), 5000);
       }

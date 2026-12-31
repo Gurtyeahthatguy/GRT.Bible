@@ -1,7 +1,7 @@
 /** Visual filters: a lemma, a grammatical form or a saved search coloured wherever it appears, and the words of Jesus in red. */
 
 import { api } from './api.js';
-import { foldWithMap } from './dom.js';
+import { foldWithMap, termRanges } from './dom.js';
 import { markRanges, textOf } from './phrase.js';
 import { wordsOf } from './diff.js';
 import { shortParsing } from './original.js';
@@ -102,16 +102,7 @@ export async function colourSearches(article, ctx, module, book, chapter) {
       const vt = article.querySelector(`.verse[data-verse="${hit.verse}"] .vt`);
       if (!vt) continue;
       const terms = [...reply.terms, ...(hit.marks || [])].map((t) => foldWithMap(t, module.language).folded).filter(Boolean);
-      const text = textOf(vt);
-      const { folded, map } = foldWithMap(text, module.language);
-      const ranges = [];
-      for (const term of terms) {
-        for (let i = folded.indexOf(term); i !== -1; i = folded.indexOf(term, i + term.length)) {
-          ranges.push([map[i], (map[i + term.length - 1] ?? text.length - 1) + 1]);
-        }
-      }
-      ranges.sort((a, b) => a[0] - b[0]);
-      const kept = ranges.filter((r, i) => i === 0 || r[0] >= ranges[i - 1][1]);
+      const kept = termRanges(textOf(vt), terms, module.language);
       if (kept.length) markRanges(vt, kept, `filter filter-${f.color}`);
       else vt.classList.add(`filter-verse`, `filter-${f.color}`);
     }

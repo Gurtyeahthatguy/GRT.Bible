@@ -144,7 +144,10 @@ impl Parser {
             match self.peek() {
                 Some(Tok::And) => {
                     self.at += 1;
-                    left = Node::And(Box::new(left), Box::new(self.near()?));
+                    let without = self.peek() == Some(&Tok::Not);
+                    self.at += usize::from(without);
+                    let right = Box::new(self.near()?);
+                    left = if without { Node::Not(Box::new(left), right) } else { Node::And(Box::new(left), right) };
                 }
                 Some(Tok::Not) => {
                     self.at += 1;

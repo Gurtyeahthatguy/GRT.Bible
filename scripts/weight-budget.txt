@@ -1,5 +1,5 @@
 # What check-weight.sh allows, in bytes or milliseconds or kilobytes; 0.2 measured each a little under.
-binary              target/release/grt-bible                                                         9200000
+binary              target/release/grt-bible                                                         9300000
 appimage            target/release/bundle/appimage/*.AppImage                                      120000000
 deb                 target/release/bundle/deb/*.deb                                                  36000000
 rpm                 target/release/bundle/rpm/*.rpm                                                  36000000

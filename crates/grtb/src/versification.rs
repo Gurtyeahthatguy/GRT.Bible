@@ -1,19 +1,22 @@
 //! Conversion between a module's numbering and the internal scheme.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 use crate::refs::Ref;
 
+/// What the Vulgate and the translations made from it count alike.
+const LATIN: &str = include_str!("../data/versification/latin.map");
+
 /// The schemes shipped with the program, as `(name, mapping lines)`.
-const SCHEMES: [(&str, &str); 7] = [
-    ("hebrew", include_str!("../data/versification/hebrew.map")),
-    ("vulgate", include_str!("../data/versification/vulgate.map")),
-    ("english", include_str!("../data/versification/english.map")),
-    ("lxx", include_str!("../data/versification/lxx.map")),
-    ("martini", include_str!("../data/versification/martini.map")),
-    ("douay", include_str!("../data/versification/douay.map")),
-    ("webc", include_str!("../data/versification/webc.map")),
+const SCHEMES: [(&str, &[&str]); 7] = [
+    ("hebrew", &[include_str!("../data/versification/hebrew.map")]),
+    ("vulgate", &[LATIN, include_str!("../data/versification/vulgate.map")]),
+    ("english", &[include_str!("../data/versification/english.map")]),
+    ("lxx", &[include_str!("../data/versification/lxx.map")]),
+    ("martini", &[LATIN, include_str!("../data/versification/martini.map")]),
+    ("douay", &[LATIN, include_str!("../data/versification/douay.map")]),
+    ("webc", &[include_str!("../data/versification/webc.map")]),
 ];
 
 /// Schemes offered when importing a module.
@@ -24,6 +27,8 @@ pub struct Scheme {
     pub name: String,
     forward: HashMap<Ref, (Ref, Ref)>,
     reverse: HashMap<Ref, Ref>,
+    /// For each internal chapter, the module chapters that hold some of it under another number.
+    chapters: HashMap<(u8, u16), BTreeSet<u16>>,
 }
 
 fn parse_side(text: &str) -> Result<(Ref, u16), String> {
@@ -80,12 +85,30 @@ impl Scheme {
                 reverse.entry(Ref { verse, ..a }).or_insert(src);
             }
         }
-        Ok(Scheme { name: name.to_string(), forward, reverse })
+        let mut chapters: HashMap<(u8, u16), BTreeSet<u16>> = HashMap::new();
+        for (src, (a, _)) in &forward {
+            chapters.entry((a.book, a.chapter)).or_default().insert(src.chapter);
+        }
+        Ok(Scheme { name: name.to_string(), forward, reverse, chapters })
     }
 
     /// The internal verse, or range of verses, a module verse stands for.
     pub fn to_canon(&self, r: Ref) -> (Ref, Ref) {
         self.forward.get(&r).copied().unwrap_or((r, r))
+    }
+
+    /// The module chapters that may hold verses of these internal chapters, in order.
+    pub fn chapters_over(&self, book: u8, first: u16, last: u16) -> BTreeSet<u16> {
+        let mut out: BTreeSet<u16> = (first..=last).collect();
+        for c in first..=last {
+            out.extend(self.chapters.get(&(book, c)).into_iter().flatten());
+        }
+        out
+    }
+
+    /// The module verse that is this internal verse, if there is one.
+    pub fn exact(&self, canon: Ref, exists: &dyn Fn(Ref) -> bool) -> Option<Ref> {
+        self.direct(canon, exists)
     }
 
     fn direct(&self, canon: Ref, exists: &dyn Fn(Ref) -> bool) -> Option<Ref> {
@@ -135,7 +158,7 @@ fn registry() -> &'static HashMap<&'static str, Scheme> {
     REGISTRY.get_or_init(|| {
         SCHEMES
             .iter()
-            .map(|(name, text)| (*name, Scheme::parse(name, text).expect("shipped versification data is valid")))
+            .map(|(name, parts)| (*name, Scheme::parse(name, &parts.concat()).expect("shipped versification data is valid")))
             .collect()
     })
 }

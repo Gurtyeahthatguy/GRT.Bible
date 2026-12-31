@@ -342,8 +342,10 @@ instance, and joins the two item by item: of each note, highlight, bookmark,
 list, kept search and reading plan the later change wins, and what was deleted
 on one side stays deleted. Once a day, and before every import, merge or
 restore, a copy of the file goes to `backups/` beside it; the last ten are
-kept, and **Earlier copies…** puts one back. Building the program from source, and what the `.grtb`
-files are made from, are in [INSTALL.md](INSTALL.md).
+kept, and **Earlier copies…** puts one back. What you wrote after that copy comes
+back at the next merge, if another device still holds it. Building the program
+from source, and what the `.grtb` files are made from, are in
+[INSTALL.md](INSTALL.md).
 
 ## Checking the claims
 
@@ -415,7 +417,7 @@ npm test
 ./scripts/preview.sh
 ```
 
-268 tests cover the reference parser, the versification tables, the module and
+293 tests cover the reference parser, the versification tables, the module and
 user file formats, a user file written by every earlier version, the merging of
 two copies, the SWORD readers for every kind of module, the morphology
 codes and the search grammar, archives and markup built to break the importer,

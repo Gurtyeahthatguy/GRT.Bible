@@ -227,7 +227,7 @@ async function commentaryColumn(ctx, at, module, shown) {
   const step = (forward) => async () => {
     try {
       const target = await api.commentaryStep(module.abbreviation, at, forward);
-      if (target) ctx.openRange(target, target);
+      if (target) await ctx.moveTo(target);
       else toast(forward ? 'The commentary ends here.' : 'The commentary starts here.');
     } catch (error) {
       toast(String(error), 5000);
@@ -367,7 +367,9 @@ async function translationsSection(ctx, at) {
       const base = firstOf.get(r.m.language);
       const marked = base !== r ? markChanged(r.text, changedWords(base.text, r.text).right).nodes : [r.text];
       return [h('dt', { title: r.m.title }, r.m.abbreviation),
-        h('dd', { lang: r.m.language, dir: r.m.direction || 'ltr' }, marked)];
+        // The marks break the line into pieces, so a screen reader gets the text whole beside them.
+        h('dd', { lang: r.m.language, dir: r.m.direction || 'ltr' }, base !== r
+          ? [h('span', { class: 'sr-only' }, r.text), h('span', { 'aria-hidden': 'true' }, marked)] : marked)];
     })));
 }
 
@@ -528,26 +530,29 @@ async function booksTab(container, ctx, options = {}) {
   const trail = h('nav', { class: 'trail', 'aria-label': 'Sections' });
   const list = h('ul', { class: 'sections' });
   const article = h('article', { class: 'entry', lang: chosen.language, dir: chosen.direction || 'ltr' });
-  const path = [];
+  let path = [];
 
-  const open = async (heading) => {
-    if (heading) path.push(heading);
-    const parent = path.length ? path[path.length - 1] : null;
-    const children = await api.sections(chosen.abbreviation, parent ? parent.id : null);
+  let asked = 0;
+  // Only the latest section asked for is shown, and only then is it on the trail.
+  const open = async (heading, above = path) => {
+    const ticket = ++asked;
+    const parent = heading;
+    const [children, row] = await Promise.all([
+      api.sections(chosen.abbreviation, parent ? parent.id : null),
+      parent ? api.entry(chosen.abbreviation, parent.id) : null,
+    ]);
+    if (ticket !== asked) return;
+    path = heading ? [...above, heading] : [];
     clear(trail,
-      h('button', { type: 'button', class: 'link', onclick: () => { path.length = 0; open(null); } }, chosen.abbreviation),
+      h('button', { type: 'button', class: 'link', onclick: () => open(null) }, chosen.abbreviation),
       path.map((p, i) => [' › ', h('button', {
         type: 'button',
         class: 'link',
-        onclick: () => { path.length = i + 1; const last = path.pop(); open(last); },
+        onclick: () => open(p, path.slice(0, i)),
       }, p.title || '·')]));
     clear(list, children.map((c) => h('li', {}, h('button', { type: 'button', class: 'link', onclick: () => open(c) },
       c.title || '·', c.children ? h('span', { class: 'muted' }, ` (${c.children})`) : null))));
-    clear(article);
-    if (parent) {
-      const row = await api.entry(chosen.abbreviation, parent.id);
-      if (row?.body) article.append(renderMarkup(row.body, handlersFor(ctx)));
-    }
+    clear(article, row?.body ? renderMarkup(row.body, handlersFor(ctx)) : null);
   };
   container.append(picker, trail, list, article);
   await open(null);

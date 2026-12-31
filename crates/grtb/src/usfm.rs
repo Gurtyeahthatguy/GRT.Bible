@@ -265,6 +265,11 @@ fn flush_title(title: &mut Option<(&'static str, String)>, pending: &mut Vec<(St
 
 /// Parses one book.
 pub fn parse(source: &str) -> Result<UsfmBook, String> {
+    parse_with(source, false)
+}
+
+/// Parses one book; with `prologue`, its introductory paragraphs are text of the edition and stand above the first verse.
+pub fn parse_with(source: &str, prologue: bool) -> Result<UsfmBook, String> {
     let source = source.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace("//", " ");
     let (body, raw_notes) = extract_notes(&source);
     let body = strip_attributes(&body);
@@ -284,6 +289,12 @@ pub fn parse(source: &str) -> Result<UsfmBook, String> {
         match piece {
             Piece::Marker { name, closing } => {
                 if name.is_empty() {
+                    continue;
+                }
+                if prologue && name == "ip" && !closing {
+                    flush_title(&mut title, &mut pending_titles);
+                    title = Some(("psalm", String::new()));
+                    mode = Kind::Title("psalm");
                     continue;
                 }
                 let kind = classify(&name);
@@ -358,9 +369,21 @@ pub fn parse(source: &str) -> Result<UsfmBook, String> {
                             if chapter == 0 {
                                 chapter = 1;
                             }
-                            let paragraph = pending_paragraph || break_pending;
-                            book.content.verses.push(VerseRow { chapter, verse, text: String::new(), paragraph });
-                            current = Some(book.content.verses.len() - 1);
+                            // `13a`, `13b` and a number printed twice go on with the verse of that number, which would lose them otherwise.
+                            let same = book.content.verses.iter().rev().take_while(|v| v.chapter == chapter).position(|v| v.verse == verse);
+                            if let Some(back) = same {
+                                let i = book.content.verses.len() - 1 - back;
+                                break_pending |= pending_paragraph;
+                                if !break_pending {
+                                    book.content.verses[i].text.push(' ');
+                                }
+                                current = Some(i);
+                            } else {
+                                let paragraph = pending_paragraph || break_pending;
+                                book.content.verses.push(VerseRow { chapter, verse, text: String::new(), paragraph });
+                                current = Some(book.content.verses.len() - 1);
+                                break_pending = false;
+                            }
                             for (kind, t) in pending_titles.drain(..) {
                                 book.content.titles.push(TitleRow { chapter, verse, kind, text: t });
                             }
@@ -369,7 +392,6 @@ pub fn parse(source: &str) -> Result<UsfmBook, String> {
                                 book.content.notes.push(NoteRow { chapter, verse, marker, text: t });
                             }
                             pending_paragraph = false;
-                            break_pending = false;
                         }
                         _ => {}
                     }
@@ -477,6 +499,24 @@ mod tests {
         let words = |i: usize| -> String { v[i].text.chars().skip(red[i].start as usize).take((red[i].end - red[i].start) as usize).collect() };
         assert_eq!(words(0), "“What are you looking for?”");
         assert_eq!((red[1].verse, words(1).as_str()), (39, "“Come.”"));
+    }
+
+    #[test]
+    fn verses_lettered_or_numbered_twice_keep_all_their_text() {
+        let source = "\\id ESG\n\\c 1\n\\p\n\\v 1a A dream.\n\\v 1b It was this:\n\\p\n\\v 1 And after these things\n\\v 2 in those days\n\\c 2\n\\p\n\\v 1 Two.\n\\v 2 Three,\n\\v 2 four.\n";
+        let book = parse(source).unwrap();
+        let v: Vec<(u16, u16, &str)> = book.content.verses.iter().map(|v| (v.chapter, v.verse, v.text.as_str())).collect();
+        assert_eq!(v, [(1, 1, "A dream. It was this:\nAnd after these things"), (1, 2, "in those days"), (2, 1, "Two."), (2, 2, "Three, four.")]);
+    }
+
+    #[test]
+    fn a_prologue_stands_above_the_first_verse_when_it_is_asked_for() {
+        let source = "\\id LAM\n\\mt1 Lamentations\n\\ip And it came to pass,\n\\c 1\n\\p\n\\v 1 Aleph.\n\\v 2 Beth.\n";
+        assert!(parse(source).unwrap().content.titles.is_empty());
+        let content = parse_with(source, true).unwrap().content;
+        let titles: Vec<_> = content.titles.iter().map(|t| (t.chapter, t.verse, t.kind.as_str(), t.text.as_str())).collect();
+        assert_eq!(titles, [(1, 1, "psalm", "And it came to pass,")]);
+        assert_eq!(content.verses[0].text, "Aleph.");
     }
 
     #[test]

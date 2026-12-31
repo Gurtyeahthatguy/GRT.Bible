@@ -1,6 +1,6 @@
 /** Immersive reading: the text alone on the screen, a line guide, the time left, and one chapter after another. */
 
-import { api } from './api.js';
+import { api, onAndroid } from './api.js';
 import { h } from './dom.js';
 
 /** The font for dyslexic readers: Atkinson Hyperlegible, carried by the program under the SIL Open Font License. */
@@ -48,10 +48,10 @@ async function setFullscreen(on) {
 }
 
 /** Sets the reader up once; `state` gives the chapter, `go` opens the next one. */
-export function setupImmersive({ reader, settings, data, module, next }) {
+export function setupImmersive({ reader, settings, data, module, next, changed }) {
   const guide = h('div', { class: 'line-guide', 'aria-hidden': 'true', hidden: true });
   const left = h('div', { class: 'time-left', 'aria-live': 'off', hidden: true });
-  const exit = h('button', { type: 'button', class: 'immersive-exit quiet', 'aria-label': 'Leave immersive reading', title: 'Leave immersive reading (Esc or F11)' }, '✕');
+  const exit = h('button', { type: 'button', class: 'immersive-exit quiet', 'aria-label': 'Leave immersive reading', title: 'Leave immersive reading' }, '✕');
   document.body.append(guide, left, exit);
   let on = false;
   let bookWords = { key: '', counts: [] };
@@ -117,6 +117,8 @@ export function setupImmersive({ reader, settings, data, module, next }) {
     document.body.classList.toggle('immersive', on);
     left.hidden = !on;
     exit.hidden = !on;
+    exit.title = onAndroid() ? 'Leave immersive reading' : 'Leave immersive reading (Esc or F11)';
+    changed?.();
     await setFullscreen(on);
     if (on) update();
     reader.focus?.();

@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use grtb::assemble::{assemble, assemble_resource, date_from_unix, Description};
 use grtb::catalog::{self, Catalog};
 use grtb::module::{self, BookContent, Module};
-use grtb::source::{arrange, read_usfm, sha256_hex};
+use grtb::source::{arrange, read_usfm_with, sha256_hex};
 
 const USAGE: &str = "\
 Usage:
@@ -66,6 +66,7 @@ Options:
   --date YYYY-MM-DD      generation date; SOURCE_DATE_EPOCH is used otherwise
   --strip-brackets       remove [ and ] from verse text
   --hebrew-paragraphs    turn setumah and petuchah marks into paragraph breaks
+  --prologue             keep the introductory paragraphs of a USFM book above its first verse
 ";
 
 struct Args {
@@ -92,7 +93,7 @@ fn parse_args() -> Result<Args, String> {
                 output = Some(PathBuf::from(rest.get(i + 1).ok_or("-o needs a path")?));
                 i += 2;
             }
-            "--strip-brackets" | "--hebrew-paragraphs" => {
+            "--strip-brackets" | "--hebrew-paragraphs" | "--prologue" => {
                 flags.push(arg.trim_start_matches("--").to_string());
                 i += 1;
             }
@@ -181,7 +182,7 @@ fn run() -> Result<(), String> {
     let args = parse_args()?;
     match args.command.as_str() {
         "usfm" => {
-            let loaded = read_usfm(&args.input)?;
+            let loaded = read_usfm_with(&args.input, args.flags.iter().any(|f| f == "prologue"))?;
             for w in &loaded.warnings {
                 eprintln!("warning: {w}");
             }
@@ -481,7 +482,6 @@ fn measure(modules: &Path, packs: Option<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-/// One checksum over the files of a folder, by name.
 /// Lays `--syntax` on the words, if given, and folds its bytes into the source hash.
 fn with_syntax(args: &Args, books: &mut BTreeMap<u8, BookContent>, language: &str, hash: String) -> Result<String, String> {
     let Some(path) = args.options.get("syntax") else { return Ok(hash) };
@@ -492,6 +492,7 @@ fn with_syntax(args: &Args, books: &mut BTreeMap<u8, BookContent>, language: &st
     Ok(sha256_hex(format!("{hash}{}", sha256_hex(&bytes)).as_bytes()))
 }
 
+/// One checksum over the files of a folder, by name.
 fn hash_dir(dir: &Path) -> Result<String, String> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(dir).map_err(|e| e.to_string())?.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_file()).collect();
     paths.sort();
@@ -556,7 +557,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// Writes a secret file that only its owner can read.
 /// The secret seed in a key file written by keygen: 64 hex digits.
 fn read_seed(path: &str) -> Result<[u8; 32], String> {
     let key = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
@@ -571,6 +571,7 @@ fn read_seed(path: &str) -> Result<[u8; 32], String> {
     Ok(seed)
 }
 
+/// Writes a secret file that only its owner can read.
 fn write_secret(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();

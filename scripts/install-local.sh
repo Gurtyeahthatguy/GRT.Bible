@@ -16,6 +16,8 @@ DESKTOP="$APP_DIR/org.grt.bible.desktop"
 if [[ "${1:-}" == "--remove" ]]; then
   rm -rf "$LIB_DIR"
   rm -f "$BIN_DIR/grt-bible" "$DESKTOP" "$ICON_DIR"/*/apps/grt-bible.png
+  # An index that still lists the icons just removed hides the ones a package installs.
+  command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -f -t "$ICON_DIR" 2>/dev/null || true
   command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APP_DIR" 2>/dev/null
   echo "Removed. Your notes are still in ${XDG_DATA_HOME:-$HOME/.local/share}/org.grt.bible/user.grt"
   exit 0

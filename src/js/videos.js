@@ -1,7 +1,7 @@
 /** The video section: links chosen by the author, opened in the system browser. */
 
 import { api, onAndroid, pickFile } from './api.js';
-import { clear, h } from './dom.js';
+import { append, clear, h } from './dom.js';
 import { toast } from './overlay.js';
 import { compareOsis } from './reference.js';
 
@@ -28,6 +28,9 @@ export function topicsOf(video) {
 }
 
 let cache = null;
+
+/** What the reader chose on the page and how far they had gone, kept when it is drawn again. */
+let chosen = null;
 
 export function forgetVideos() {
   cache = null;
@@ -249,6 +252,14 @@ export async function renderVideos(container, ctx, options = {}) {
     option('saved', 'Saved'),
     user.video_lists.map((l) => option(`list:${l.id}`, `${l.name} (${l.videos.length})`)));
   scope.value = options.scope === 'verse' && at ? 'verse' : options.scope === 'chapter' && chapterIds.size ? 'chapter' : 'all';
+  const before = options.scope ? null : chosen;
+  if (before) {
+    filter.value = before.filter;
+    for (const [control, value] of [[category, before.category], [topic, before.topic], [channel, before.channel], [scope, before.scope]]) {
+      // A choice that is no longer there, such as a list deleted meanwhile, leaves the first one.
+      if ([...control.options].some((o) => o.value === value)) control.value = value;
+    }
+  }
 
   const channelList = h('details', { class: 'channels' },
     h('summary', {}, `Channels (${channels.length})`),
@@ -274,12 +285,14 @@ export async function renderVideos(container, ctx, options = {}) {
 
   const page = () => {
     const next = shown.slice(drawn, drawn + PAGE);
-    list.append(...next.map((v) => card(v, byChannel.get(v.channel), ctx, draw)));
+    list.append(...next.map((v) => card(v, byChannel.get(v.channel), ctx, () => draw(drawn))));
     drawn += next.length;
     more.hidden = drawn >= shown.length;
+    chosen.drawn = drawn;
   };
 
-  const draw = () => {
+  const draw = (upTo = 0) => {
+    chosen = { filter: filter.value, category: category.value, topic: topic.value, channel: channel.value, scope: scope.value, drawn: 0 };
     const needle = filter.value.trim().toLowerCase();
     const saved = new Set(user.saved_videos);
     const listed = scope.value.startsWith('list:') ? new Set(user.video_lists.find((l) => `list:${l.id}` === scope.value)?.videos || []) : null;
@@ -301,19 +314,19 @@ export async function renderVideos(container, ctx, options = {}) {
       more.hidden = true;
       return;
     }
-    page();
+    do page(); while (drawn < Math.min(upTo, shown.length));
   };
 
-  filter.addEventListener('input', draw);
-  for (const control of [category, topic, channel, scope]) control.addEventListener('change', draw);
+  filter.addEventListener('input', () => draw());
+  for (const control of [category, topic, channel, scope]) control.addEventListener('change', () => draw());
   more.addEventListener('click', page);
 
   const lists = listManager(ctx, () => ctx.refresh());
-  container.append(
+  append(container, [
     h('div', { class: 'search-form' }, filter, h('div', { class: 'row' }, category, topic), h('div', { class: 'row' }, channel, scope, importButton)),
     selection ? h('p', { class: 'fine' }, `Selected: ${selection.label}. A video's “Link to” button shows it beside these verses.`) : null,
-    channelList, lists, status, list, more, notice);
-  draw();
+    channelList, lists, status, list, more, notice]);
+  draw(before?.drawn ?? 0);
 }
 
 export { card as videoCard, catalog as videoCatalog };

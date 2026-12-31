@@ -62,7 +62,7 @@ export const api = {
   lookup: (module, text, limit = 60) => invoke('lookup', { module, text, limit }),
   sections: (module, parent = null) => invoke('sections', { module, parent }),
   saveText: (path, text) => invoke('save_text', { path, text }),
-  // Raw bytes: a JSON list of a million numbers took a minute on Android.
+  // `data` is base64: a JSON list of a million numbers took a minute on Android.
   savePng: (path, data) => invoke('save_png', { path, data }),
   protections: () => invoke('protections'),
   readText: (path) => invoke('read_text', { path }),
@@ -98,18 +98,7 @@ export async function pickSave(title, defaultPath, filters) {
   return toPath(await invoke('plugin:dialog|save', { options: { title, defaultPath, filters: kinds } }));
 }
 
+/** Asks yes or no before something that cannot be undone. The dialog plugin has one command for messages, its buttons telling a question apart. */
 export async function ask(message, title = 'GRT Bible') {
-  try {
-    return await invoke('plugin:dialog|ask', { options: { message, title, kind: 'warning' } });
-  } catch {
-    return false;
-  }
-}
-
-export async function tell(message, title = 'GRT Bible') {
-  try {
-    await invoke('plugin:dialog|message', { options: { message, title } });
-  } catch {
-    // A dialog that will not open must not stop the program.
-  }
+  return (await invoke('plugin:dialog|message', { message, title, kind: 'warning', buttons: 'YesNo' })) === 'Yes';
 }

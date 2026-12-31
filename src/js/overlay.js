@@ -1,12 +1,17 @@
 /** One modal layer at a time, closed with Escape or a click outside. */
 
-import { $, clear, h } from './dom.js';
+import { $, $$, clear, h } from './dom.js';
 
 let closeHandler = null;
 let previousFocus = null;
 
 export function isOpen() {
   return !$('#overlay').hidden;
+}
+
+/** Puts the page behind a modal layer out of reach of Tab and of a screen reader, or back within it. */
+export function coverPage(covered) {
+  for (const el of $$('.skip-link, .toolbar, .parallel-bar, .workspace, .selection-bar')) el.inert = covered;
 }
 
 export function openOverlay(content, { label, onClose = null, wide = false } = {}) {
@@ -19,6 +24,7 @@ export function openOverlay(content, { label, onClose = null, wide = false } = {
   dialog.append(h('button', { class: 'dialog-close quiet', 'aria-label': 'Close', onclick: closeOverlay }, '✕'));
   clear(overlay, dialog);
   overlay.hidden = false;
+  coverPage(true);
   closeHandler = onClose;
   overlay.onclick = (event) => {
     if (event.target === overlay) closeOverlay();
@@ -32,6 +38,7 @@ export function closeOverlay() {
   const overlay = $('#overlay');
   if (!overlay || overlay.hidden) return;
   overlay.hidden = true;
+  coverPage(false);
   overlay.replaceChildren();
   const handler = closeHandler;
   closeHandler = null;

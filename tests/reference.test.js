@@ -90,6 +90,16 @@ describe('formatReference', () => {
   });
 });
 
+describe('books of one chapter', () => {
+  it('are cited by their verses', () => {
+    const at = (text) => { const r = parseReference(text); return [r.chapter, r.verse, r.verseEnd]; };
+    expect(at('Gd 5')).toEqual([1, 5, null]);
+    expect(at('Gd 3-5')).toEqual([1, 3, 5]);
+    expect(at('Gd 1')).toEqual([1, null, null]);
+    expect(at('Fm 1,10')).toEqual([1, 10, null]);
+  });
+});
+
 describe('the book table', () => {
   it('has the 73 books of the canon in order', () => {
     expect(BOOKS).toHaveLength(73);

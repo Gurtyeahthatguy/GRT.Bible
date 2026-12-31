@@ -21,7 +21,8 @@ export function h(tag, attrs = {}, ...children) {
   return el;
 }
 
-function append(el, children) {
+/** Adds children to an element, nested lists opened and what is null left out, which the DOM's own append would write as a word. */
+export function append(el, children) {
   for (const child of children.flat(Infinity)) {
     if (child === null || child === undefined || child === false) continue;
     el.append(child instanceof Node ? child : document.createTextNode(String(child)));
@@ -57,6 +58,8 @@ export function foldWithMap(text, language) {
       if (latin && c === 'v') c = 'u';
       if (c === 'æ') c = 'ae';
       if (c === 'œ') c = 'oe';
+      if (c === '’' || c === '‘' || c === 'ʼ') c = "'";
+      if (c === '\u05be' || c === '\u05c0') c = ' ';
       for (const piece of c) {
         folded += piece;
         map.push(i);
@@ -66,26 +69,31 @@ export function foldWithMap(text, language) {
   return { folded, map };
 }
 
-/** The text split into plain and matching pieces, for highlighting search terms. */
-export function markTerms(text, terms, language) {
-  if (!terms.length) return [text];
+/** Where folded terms stand in a text, in order and never overlapping; as search finds them, from the start of a word, unless `anywhere`. */
+export function termRanges(text, terms, language, { anywhere = false } = {}) {
   const { folded, map } = foldWithMap(text, language);
-  const ranges = [];
-  for (const term of terms) {
+  const found = [];
+  for (const term of new Set(terms)) {
     if (!term) continue;
-    let at = folded.indexOf(term);
-    while (at !== -1) {
-      const start = map[at];
-      const end = (map[at + term.length - 1] ?? text.length - 1) + 1;
-      ranges.push([start, end]);
-      at = folded.indexOf(term, at + term.length);
+    for (let at = folded.indexOf(term); at !== -1; at = folded.indexOf(term, at + 1)) {
+      if (!anywhere && at > 0 && /[\p{L}\p{N}]/u.test(folded[at - 1])) continue;
+      found.push([map[at], (map[at + term.length - 1] ?? text.length - 1) + 1]);
     }
   }
-  ranges.sort((a, b) => a[0] - b[0]);
+  found.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const kept = [];
+  for (const range of found) {
+    if (!kept.length || range[0] >= kept[kept.length - 1][1]) kept.push(range);
+  }
+  return kept;
+}
+
+/** The text split into plain and matching pieces, for highlighting search terms. */
+export function markTerms(text, terms, language, options) {
+  if (!terms.length) return [text];
   const out = [];
   let cursor = 0;
-  for (const [start, end] of ranges) {
-    if (start < cursor) continue;
+  for (const [start, end] of termRanges(text, terms, language, options)) {
     if (start > cursor) out.push(text.slice(cursor, start));
     out.push(h('mark', {}, text.slice(start, end)));
     cursor = end;

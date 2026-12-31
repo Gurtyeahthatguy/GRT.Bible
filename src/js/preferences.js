@@ -1,7 +1,7 @@
 /** The settings dialog: reading, copying, videos and the reader's file. */
 
 import { api, ask, onAndroid, pickFile, pickSave } from './api.js';
-import { h } from './dom.js';
+import { clear, h } from './dom.js';
 import { openGuide } from './guide.js';
 import { KIND_LABELS } from './library.js';
 import { closeOverlay, openOverlay, toast } from './overlay.js';
@@ -123,7 +123,8 @@ function protectionsSection() {
     h('div', { class: 'row' }, h('button', { class: 'quiet', onclick: fill }, 'Check again')));
 }
 
-export function openPreferences(ctx) {
+/** Fills the Settings page. */
+export function renderPreferences(page, ctx) {
   const copies = h('div', { class: 'backup-list', 'aria-live': 'polite' });
   const s = ctx.settings();
   const set = (key, value) => ctx.setSetting(key, value);
@@ -152,7 +153,6 @@ export function openPreferences(ctx) {
     .map(([plural, n]) => `${n} ${plural.toLowerCase()}`);
 
   const body = h('div', { class: 'preferences' },
-    h('h2', {}, 'Settings'),
     h('section', {},
       h('h3', {}, 'Reading'),
       field('Theme', theme),
@@ -170,7 +170,8 @@ export function openPreferences(ctx) {
         ? check('Martini\'s summary beside translations that have none', s.summaries, (v) => set('summaries', v)) : null,
       check('Notes of the edition', s.sourceNotes, (v) => set('sourceNotes', v)),
       h('h3', {}, 'Immersive reading'),
-      h('p', { class: 'fine' }, 'The text alone on the screen, with the time left in the chapter and the book. F11 or the ⛶ button beside the chapter title opens it; Esc closes it.'),
+      h('p', { class: 'fine' }, `The text alone on the screen, with the time left in the chapter and the book. ${onAndroid()
+        ? 'The ⛶ button beside the chapter title opens it; the ✕ in the corner or Back closes it.' : 'F11 or the ⛶ button beside the chapter title opens it; Esc closes it.'}`),
       check('At the end of a chapter, go on to the next one', s.continuous, (v) => set('continuous', v)),
       field('Reading speed', speedInput(s.readingSpeed, (v) => set('readingSpeed', v)), 'Words a minute, for the time left.')),
     filtersSection(ctx),
@@ -214,6 +215,7 @@ export function openPreferences(ctx) {
             if (!path) return;
             if (!(await ask('Replace your notes, highlights, bookmarks and history with the ones in this file?'))) return;
             try {
+              await ctx.flushUser();
               ctx.replaceUser(await api.importUser(path));
               toast('Your data was imported.');
             } catch (error) {
@@ -250,8 +252,8 @@ export function openPreferences(ctx) {
       h('p', { class: 'fine' }, onAndroid()
         ? `GRT Bible ${ctx.version()}. Public domain texts, read on this phone. GRT Bible has no permission to use the internet; only the video section hands links to your browser or video app.`
         : `GRT Bible ${ctx.version()}. Public domain texts, read on this computer. GRT Bible does not connect to the internet; only the video section hands links to your browser.`)),
-    h('div', { class: 'row end' }, h('button', { class: 'primary', onclick: closeOverlay }, 'Done')));
-  openOverlay(body, { label: 'Settings', wide: true });
+  );
+  clear(page, body);
 }
 
 /** Says in one line what a merge changed. */
@@ -287,6 +289,7 @@ async function showBackups(ctx, box) {
         onclick: async () => {
           if (!(await ask(`Put back the copy of ${when}? What you have now is kept as a copy first.`))) return;
           try {
+            await ctx.flushUser();
             ctx.replaceUser(await api.restoreBackup(copy.name));
             toast('The copy was put back.');
             showBackups(ctx, box);

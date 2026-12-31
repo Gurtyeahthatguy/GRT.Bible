@@ -33,6 +33,13 @@ export function schedule(card, grade, today) {
   return { ...card, interval, reps, ease, due: addDays(today, interval) };
 }
 
+/** When a highlight or note comes back: 1 in a few days, 2 in a week or more, 3 in a month or more. */
+export function returnIn(card, grade, today) {
+  const [least, growth] = { 1: [3, 1], 2: [7, 1.5], 3: [30, 2] }[grade];
+  const interval = Math.max(least, Math.round((card.interval || 0) * growth));
+  return { ...card, interval, reps: (card.reps || 0) + 1, ease: card.ease || 2500, due: addDays(today, interval) };
+}
+
 export const cardId = (kind, target) => `${kind[0]}:${target}`;
 const highlightKey = (x) => `${x.start}-${x.end}`;
 
@@ -47,7 +54,9 @@ export function queue(user, today, daily = DAILY) {
   const due = items.filter((x) => x.card && x.card.due <= today).sort((a, b) => a.card.due.localeCompare(b.card.due));
   // New ones come in the order of the Bible, a few each day, so the whole store comes round in time.
   const fresh = items.filter((x) => !x.card).sort((a, b) => compareOsis(a.start, b.start));
-  const reading = [...due, ...fresh].slice(0, daily).map((x) => x.card || { id: cardId(x.kind, x.target), kind: x.kind, target: x.target, due: today, interval: 0, ease: 0, reps: 0 });
+  // Those answered today count: a card is due its interval after the day it was answered.
+  const seen = user.cards.filter((c) => c.kind !== 'verse' && c.due !== NEVER && c.interval > 0 && addDays(c.due, -c.interval) === today).length;
+  const reading = [...due, ...fresh].slice(0, Math.max(0, daily - seen)).map((x) => x.card || { id: cardId(x.kind, x.target), kind: x.kind, target: x.target, due: today, interval: 0, ease: 0, reps: 0 });
   return { verses, reading };
 }
 
@@ -132,7 +141,7 @@ async function readingCard(ctx, card, next) {
     h('p', { class: 'review-text', lang: module.language, dir: module.direction || 'ltr' }, quote ? `“${quote}”` : withBreaks(text)),
     words ? h('p', { class: 'note-text' }, withBreaks(words)) : null,
     grades([[1, 'Soon', 'Show it again in a few days'], [2, 'Later', 'In a week or more'], [3, 'Much later', 'In a month or more'], [-1, 'Not again', 'Leave it out of the review']], (g) => {
-      saveCard(ctx, g < 0 ? { ...card, due: NEVER } : schedule(card, g, dayOf()));
+      saveCard(ctx, g < 0 ? { ...card, due: NEVER } : returnIn(card, g, dayOf()));
       next();
     }));
 }

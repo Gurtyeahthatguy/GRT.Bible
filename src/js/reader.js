@@ -5,7 +5,7 @@ import { changedWords, markChanged, wordsOf } from './diff.js';
 import { markPhrase, markRanges } from './phrase.js';
 import { colourWords, filterFor, redRanges } from './filters.js';
 import { isGreek, isHebrew, shaper, shortParsing, transliterateGreek } from './original.js';
-import { compareOsis } from './reference.js';
+import { compareOsis, splitOsis } from './reference.js';
 
 function overlaps(start, end, a, b) {
   return compareOsis(start, b) <= 0 && compareOsis(end, a) >= 0;
@@ -14,16 +14,22 @@ function overlaps(start, end, a, b) {
 /** Highlight colour, note and bookmark markers for each verse of the chapter. */
 export function annotationsFor(verses, user) {
   const out = new Map();
+  // A psalm title is a verse in some translations and not in others, where what is noted on it goes to the first verse.
+  const top = splitOsis(verses[0]?.canon);
+  const onTitle = (ref) => {
+    const r = top?.book === 'Ps' && top.verse <= 3 ? splitOsis(ref) : null;
+    return Boolean(r) && r.book === 'Ps' && r.chapter === top.chapter && r.verse < top.verse;
+  };
   for (const v of verses) {
     const entry = { color: null, notes: [], bookmark: null };
     for (const hl of user.highlights) {
       if (overlaps(v.canon, v.canonEnd, hl.start, hl.end)) entry.color = hl.color;
     }
     for (const note of user.notes) {
-      if (overlaps(v.canon, v.canonEnd, note.start, note.start)) entry.notes.push(note);
+      if (overlaps(v.canon, v.canonEnd, note.start, note.start) || (v === verses[0] && onTitle(note.start))) entry.notes.push(note);
     }
     for (const mark of user.bookmarks) {
-      if (overlaps(v.canon, v.canonEnd, mark.ref, mark.ref)) entry.bookmark = mark;
+      if (overlaps(v.canon, v.canonEnd, mark.ref, mark.ref) || (v === verses[0] && onTitle(mark.ref))) entry.bookmark = mark;
     }
     out.set(v.verse, entry);
   }

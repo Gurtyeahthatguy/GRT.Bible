@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use grtb::userdata::UserData;
 use serde::Serialize;
@@ -46,6 +47,8 @@ pub struct Store {
     pub settings_file: PathBuf,
     /// Which file each installed module came from.
     pub origins_file: PathBuf,
+    /// The data file is there but can be neither read nor set aside: nothing may be written over it.
+    pub locked: AtomicBool,
 }
 
 fn temp_beside(target: &Path) -> PathBuf {
@@ -77,10 +80,12 @@ pub fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), String> {
 impl Store {
     /// The reader's data, and a message when an unreadable file had to be set aside.
     pub fn load_user(&self) -> (UserData, Option<String>) {
-        let Ok(bytes) = fs::read(&self.user_file) else {
-            return (UserData::default(), None);
+        let read = match fs::read(&self.user_file) {
+            Ok(bytes) => UserData::from_archive(&bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (UserData::default(), None),
+            Err(e) => Err(e.to_string()),
         };
-        match UserData::from_archive(&bytes) {
+        match read {
             Ok(data) => (data, None),
             Err(e) => {
                 // An earlier unreadable file is never overwritten.
@@ -88,14 +93,20 @@ impl Store {
                     .map(|n| self.user_file.with_extension(if n == 0 { "grt.unreadable".to_string() } else { format!("grt.unreadable.{n}") }))
                     .find(|p| !p.exists())
                     .unwrap_or_else(|| self.user_file.with_extension("grt.unreadable"));
-                let _ = fs::rename(&self.user_file, &aside);
-                (UserData::default(), Some(format!("Your data file could not be read ({e}). It was kept as {}.", aside.display())))
+                if let Err(why) = fs::rename(&self.user_file, &aside) {
+                    self.locked.store(true, Ordering::Relaxed);
+                    return (UserData::default(), Some(format!("Your data file {} could not be read ({e}) nor set aside ({why}). Nothing will be saved until it can be.", self.user_file.display())));
+                }
+                (UserData::default(), Some(format!("Your data file could not be read ({e}). It was kept as {}. Settings › Earlier copies… puts an older one back.", aside.display())))
             }
         }
     }
 
     /// Saves the reader's data, first keeping a copy of the file if none was taken today.
     pub fn save_user(&self, data: &UserData) -> Result<(), String> {
+        if self.locked.load(Ordering::Relaxed) {
+            return Err(format!("{} could not be read when the program started", self.user_file.display()));
+        }
         let today = stamp_of(now_ms())[..10].to_string();
         if !self.backup_names().last().is_some_and(|n| n[5..15] == today) {
             self.backup()?;
@@ -194,7 +205,7 @@ mod tests {
     use super::*;
 
     fn store(dir: &Path) -> Store {
-        Store { user_file: dir.join("user.grt"), settings_file: dir.join("settings.json"), origins_file: dir.join("origins.json") }
+        Store { user_file: dir.join("user.grt"), settings_file: dir.join("settings.json"), origins_file: dir.join("origins.json"), locked: AtomicBool::new(false) }
     }
 
     #[test]
@@ -218,6 +229,58 @@ mod tests {
         s.load_user();
         assert_eq!(fs::read(dir.path().join("user.grt.unreadable")).unwrap(), b"not a zip");
         assert_eq!(fs::read(dir.path().join("user.grt.unreadable.1")).unwrap(), b"broken again");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_opened_is_never_written_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        let mut data = UserData::default();
+        data.saved_videos.push("precious".into());
+
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        s.save_user(&data).unwrap();
+        mode(&s.user_file, 0);
+        if fs::read(&s.user_file).is_ok() {
+            // Root reads anything.
+            return;
+        }
+        let (empty, message) = s.load_user();
+        assert_eq!(empty, UserData::default());
+        assert!(message.unwrap().contains("Earlier copies"));
+        s.save_user(&empty).unwrap();
+        let aside = dir.path().join("user.grt.unreadable");
+        mode(&aside, 0o600);
+        assert_eq!(UserData::from_archive(&fs::read(aside).unwrap()).unwrap(), data);
+
+        // Where it cannot even be moved, nothing is saved.
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        s.save_user(&data).unwrap();
+        mode(&s.user_file, 0);
+        mode(dir.path(), 0o500);
+        let (empty, message) = s.load_user();
+        mode(dir.path(), 0o700);
+        assert!(message.unwrap().contains("Nothing will be saved"));
+        assert!(s.save_user(&empty).is_err());
+        mode(&s.user_file, 0o600);
+        assert_eq!(store(dir.path()).load_user().0, data);
+    }
+
+    #[test]
+    fn a_damaged_byte_never_opens_as_other_data() {
+        let mut data = UserData::from_archive(include_bytes!("../../tests/fixtures/user-0.5.grt")).unwrap();
+        data.saved_videos.push("x".into());
+        let whole = data.to_archive().unwrap();
+        for i in 0..whole.len() {
+            let mut damaged = whole.clone();
+            damaged[i] ^= 1;
+            if let Ok(read) = UserData::from_archive(&damaged) {
+                assert_eq!(read, data, "byte {i}");
+            }
+        }
     }
 
     #[test]

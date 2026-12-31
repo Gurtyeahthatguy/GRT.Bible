@@ -153,7 +153,9 @@ function fakeBackend() {
       case 'atlas_shapes': return [['land', 'M0 0 L4000 0 L4000 3000 Z'], ['river', 'M3900 1800 L3950 1900']];
       case 'module_verify': return { state: 'unknown', key: 'abcdef0123456789abcd' };
       case 'plugin:dialog|save': case 'plugin:dialog|open': return answers.shift() ?? null;
-      case 'plugin:dialog|ask': return true;
+      case 'plugin:dialog|message':
+        if (typeof args.message !== 'string') throw new Error('invalid args `message` for command `message`');
+        return args.buttons === 'YesNo' ? answers.shift() ?? 'Yes' : 'Ok';
       case 'save_text': files[args.path] = args.text; return null;
       case 'user_save': saved.user = structuredClone(args.data); return null;
       case 'user_merge': return {
@@ -171,7 +173,10 @@ function fakeBackend() {
       case 'user_restore': return { notes: [{ id: 'old', start: 'Gen.1.1', end: 'Gen.1.1', text: 'From the copy.' }] };
       case 'protections': return { platform: 'linux', confinement: 'grt-bible (enforce)', internet_sockets: 0, local_sockets: 0, unreadable: 0, connect_src: "'self' ipc: http://ipc.localhost", bundled: 8, signed: 16, unsigned: 1, unknown_key: 0, data_dir: '/home/x/.local/share/org.grt.bible' };
       case 'settings_save': saved.settings = structuredClone(args.settings); return null;
-      default: return null;
+      default:
+        // A command the dialog plugin does not have fails here as it does in the program.
+        if (cmd.startsWith('plugin:dialog|')) throw new Error(`Command ${cmd} not found`);
+        return null;
     }
   });
   return { invoke, calls, saved, files, answers };
@@ -337,6 +342,16 @@ describe('the interface', () => {
     await wait(150);
     expect(app.ctx.user().plans[0].done).toEqual([1]);
     expect(document.querySelector('.card.plan').textContent).toContain('1 of 3 days read');
+
+    const stop = () => [...document.querySelectorAll('.card.plan button')].find((b) => b.textContent === 'Stop').click();
+    backend.answers.push('No');
+    stop();
+    await wait(150);
+    expect(app.ctx.user().plans).toHaveLength(1);
+    stop();
+    await wait(150);
+    expect(app.ctx.user().plans).toEqual([]);
+    expect(document.querySelector('.card.plan')).toBeNull();
   });
 
   it('shows the notes of the edition only when asked', async () => {
@@ -607,26 +622,35 @@ describe('the interface', () => {
     expect(nameless).toEqual([]);
   });
 
-  it('on a phone, hides the text behind the panel from a screen reader and gives the focus back', async () => {
-    if (!document.querySelector('#panel').hidden) document.querySelector('#panel [aria-label="Close panel"]').click();
-    phone.set(true);
+  it('opens each tab as a page, with the tabs always within reach', async () => {
+    const at = (id) => document.querySelector(id).getAttribute('aria-current');
+    const panel = document.querySelector('#panel');
+    for (const id of ['#btn-study', '#btn-library', '#btn-settings', '#btn-search']) {
+      document.querySelector(id).click();
+      await wait(100);
+      expect(panel.classList.contains('page')).toBe(true);
+      expect(at(id)).toBe('page');
+      expect(at('#btn-read')).toBeNull();
+      expect(document.querySelector('#reader').inert).toBe(true);
+      expect(document.querySelector('.toolbar .tools').inert).toBeFalsy();
+    }
+    document.querySelector('#btn-read').click();
+    await wait(50);
+    expect(panel.hidden).toBe(true);
+    expect(at('#btn-read')).toBe('page');
+    expect(document.querySelector('#reader').inert).toBe(false);
+  });
+
+  it('goes back to the text with Escape, and on opening a passage', async () => {
+    const panel = document.querySelector('#panel');
     document.querySelector('#btn-study').click();
     await wait(100);
-    expect(document.querySelector('#reader').inert).toBe(true);
-    expect(document.querySelector('header.toolbar').inert).toBe(true);
-    const close = document.querySelector('#panel [aria-label="Close panel"]');
-    close.focus();
-    close.click();
-    await wait(50);
-    expect(document.querySelector('#reader').inert).toBe(false);
-    expect(document.querySelector('header.toolbar').inert).toBe(false);
-    expect(document.activeElement).toBe(document.querySelector('#btn-study'));
-    phone.set(false);
-    document.querySelector('#btn-study').click();
+    key(document.body, 'Escape');
+    expect(panel.hidden).toBe(true);
+    document.querySelector('#btn-library').click();
     await wait(100);
-    expect(document.querySelector('#reader').inert).toBe(false);
-    document.querySelector('#panel [aria-label="Close panel"]').click();
-    await wait(50);
+    await app.ctx.openRange('Gen.2.1', 'Gen.2.1');
+    expect(panel.hidden).toBe(true);
   });
 
   it('prints the chapter, the selection or the notes on fixed pages', async () => {
@@ -638,12 +662,15 @@ describe('the interface', () => {
     expect([...what.options].map((o) => o.value)).toEqual(['selection', 'chapter', 'sheet', 'notes']);
     expect(view.querySelectorAll('.print-page').length).toBeGreaterThan(0);
     expect(view.querySelector('.print-head').textContent).toBe('Genesi 2AAA');
+    expect(document.querySelector('.workspace').inert).toBe(true);
+    expect(view.contains(document.activeElement)).toBe(true);
     what.value = 'notes';
     what.dispatchEvent(new Event('change'));
     await wait(60);
     expect(view.querySelector('.print-page').textContent).toContain('Light before the sun.');
     key(document.body, 'Escape');
     expect(document.querySelector('#print-view')).toBeNull();
+    expect(document.querySelector('.workspace').inert).toBe(false);
   });
 
   it('links a video to the selected verses and keeps it in a list', async () => {
@@ -652,12 +679,24 @@ describe('the interface', () => {
     document.querySelector('#btn-videos').click();
     await wait(80);
     const panel = document.querySelector('#panel');
+    const filter = panel.querySelector('.search-form input');
+    const channel = panel.querySelector('.search-form select[aria-label="Channel"]');
+    // The channel chosen before is still there on coming back.
+    expect(channel.value).toBe('c1');
+    channel.value = '';
+    channel.dispatchEvent(new Event('change'));
+    await type(filter, 'video');
+    panel.querySelector('.more').click();
+    expect(panel.querySelectorAll('.card.video')).toHaveLength(45);
     const first = panel.querySelector('.card.video');
     const link = [...first.querySelectorAll('button')].find((b) => b.textContent.startsWith('Link to'));
     link.click();
     await wait(80);
     expect(user.video_anchors).toHaveLength(1);
     expect(user.video_anchors[0]).toMatchObject({ video: 'v0' });
+    // The page is drawn again with what was asked of it, as far down as it was.
+    expect(panel.querySelector('.search-form input').value).toBe('video');
+    expect(panel.querySelectorAll('.card.video')).toHaveLength(45);
     expect(document.querySelector('#reader .marker.video')).not.toBeNull();
     const picker = panel.querySelector('.card.video select') || document.querySelector('#panel .card.video select');
     picker.value = 'l1';
@@ -767,7 +806,7 @@ describe('the interface', () => {
   it('merges another device and puts back an earlier copy', async () => {
     document.querySelector('#btn-settings').click();
     await wait();
-    const button = (label) => [...document.querySelectorAll('.overlay button, [role=dialog] button')].find((b) => b.textContent === label);
+    const button = (label) => [...document.querySelectorAll('#panel button')].find((b) => b.textContent === label);
     backend.answers.push('/phone/GRT Bible.grt');
     button('Merge…').click();
     await wait(50);
@@ -782,7 +821,7 @@ describe('the interface', () => {
     await wait(50);
     expect(backend.calls.some((c) => c.command === 'user_restore' && c.args.name === 'user-2026-12-04T090000Z-00.grt')).toBe(true);
     expect(document.querySelector('#toast').textContent).toBe('The copy was put back.');
-    document.querySelector('.overlay .primary, [role=dialog] .primary')?.click();
+    document.querySelector('#btn-read').click();
     await wait();
   });
 

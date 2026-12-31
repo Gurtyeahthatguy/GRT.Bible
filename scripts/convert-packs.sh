@@ -74,7 +74,7 @@ DICTS="$SOURCES/dicts"
 
 "$BIN" haydock "$SOURCES/haydock/haydock.tsv" \
   --id eng-haydock --abbreviation HAYDOCK --title "Haydock's Catholic Bible Commentary" \
-  --language en --year 1859 --versification hebrew --license "Public domain" --date 2026-11-06 \
+  --language en --year 1859 --versification hebrew --license "Public domain" --date 2026-12-31 \
   --source "github.com/CodeBlue519/drb, commentary/haydock.tsv" -o "$OUT/HAYDOCK.grtb"
 
 "$BIN" fathers "$SOURCES/hcf/commentaries.sqlite" --excerpts catena \
@@ -127,12 +127,12 @@ python3 -I "$ROOT/scripts/build-people.py" "$SOURCES"
 python3 -I "$ROOT/scripts/build-books.py" "$SOURCES"
 "$BIN" book "$SOURCES/saints.json" \
   --id eng-butler-saints --abbreviation SAINTS --title "Lives of the Saints, one for every day of the year" \
-  --language en --year 1894 --versification hebrew --license "Public domain" --date 2026-12-07 \
+  --language en --year 1894 --versification hebrew --license "Public domain" --date 2026-12-31 \
   --source "Butler's Lives of the Saints abridged by John Gilmary Shea, Benziger Brothers 1894, archive.org livesofsaintswit00butl" -o "$OUT/SAINTS.grtb"
 
 "$BIN" book "$SOURCES/catechism.json" \
   --id eng-roman-catechism --abbreviation CATECHISM --title "The Catechism of the Council of Trent" \
-  --language en --year 1829 --versification hebrew --license "Public domain" --date 2026-12-07 \
+  --language en --year 1829 --versification hebrew --license "Public domain" --date 2026-12-31 \
   --source "Translated by J. Donovan, Lucas Brothers, Baltimore; archive.org thecatechismofth00donouoft" -o "$OUT/CATECHISM.grtb"
 
 for series in ANF NPNF1 NPNF2; do

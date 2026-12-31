@@ -44,24 +44,44 @@ export function changedWords(a, b) {
   return { left, right };
 }
 
-/** The text as nodes, its changed words marked; `start` is the index of its first word in the row. */
+/** The text as nodes, its changed words marked, neighbours in one mark; `start` is the index of its first word in the row. */
 export function markChanged(text, changed, start = 0) {
   const nodes = [];
   let index = start;
   let last = 0;
-  const plain = (piece) => {
+  // Whole runs, so a screen reader is not given one node a word.
+  let run = '';
+  let marked = false;
+  const flush = () => {
+    if (run) nodes.push(marked ? h('mark', { class: 'diff' }, run) : run);
+    run = '';
+  };
+  const plain = (piece, more) => {
     const lines = piece.split('\n');
     lines.forEach((line, k) => {
-      if (k) nodes.push(h('br'));
-      if (line) nodes.push(line);
+      if (k) {
+        flush();
+        nodes.push(h('br'));
+      }
+      if (marked && (!more || lines.length > 1)) {
+        flush();
+        marked = false;
+      }
+      run += line;
     });
   };
   for (const m of (text || '').matchAll(WORD)) {
-    plain(text.slice(last, m.index));
-    nodes.push(changed.has(index) ? h('mark', { class: 'diff' }, m[0]) : m[0]);
+    const now = changed.has(index);
+    plain(text.slice(last, m.index), now);
+    if (now !== marked) {
+      flush();
+      marked = now;
+    }
+    run += m[0];
     index++;
     last = m.index + m[0].length;
   }
-  plain(text.slice(last));
+  plain((text || '').slice(last), false);
+  flush();
   return { nodes, next: index };
 }

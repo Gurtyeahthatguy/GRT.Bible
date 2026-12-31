@@ -15,7 +15,7 @@ use crate::canon::{book, books};
 use crate::integrity::Report;
 use crate::markup::strong_number;
 use crate::refs::Ref;
-use crate::text::fold;
+use crate::text::{final_sigmas, fold};
 
 pub const SCHEMA_VERSION: u32 = 5;
 pub const EXTENSION: &str = "grtb";
@@ -1033,7 +1033,7 @@ impl Module {
         let number = aliases.iter().find(|a| strong_number(a).as_deref() == Some(&a.to_uppercase()));
         let word = aliases.iter().find(|a| !a.is_ascii());
         Ok(match (number, word) {
-            (Some(n), Some(w)) => format!("{} {w}", n.to_uppercase()),
+            (Some(n), Some(w)) => format!("{} {}", n.to_uppercase(), final_sigmas(w)),
             (Some(n), None) => n.to_uppercase(),
             _ => title,
         })
@@ -1966,11 +1966,13 @@ mod tests {
             entry("00025", &["G25", "ἀγαπάω"]),
             entry("00026", &["G26", "ἀγάπη"]),
             entry("00250", &["G250", "ἀλόη"]),
+            entry("00012", &["G12", "ἄβυσσος"]),
         ], vec![]);
         let titles = |q: &str| m.lookup(q, 10).unwrap().into_iter().map(|h| h.title).collect::<Vec<_>>();
         assert_eq!(titles("αγαπ"), ["G25 αγαπαω", "G26 αγαπη"]);
         assert_eq!(titles("G25"), ["G25 αγαπαω", "G250 αλοη"]);
         assert_eq!(titles("26"), ["G26 αγαπη"]);
+        assert_eq!(titles("αβυσσος"), ["G12 αβυσσος"]);
         assert_eq!(titles("")[0], "Introduction");
         assert_eq!(m.entry_by_key("26").unwrap().unwrap().title, "G26 αγαπη");
         assert_eq!(m.entry_by_key("ἀγάπη").unwrap().unwrap().key, "00026");

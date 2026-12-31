@@ -25,6 +25,7 @@ export const DEFAULTS = {
   parallel: { enabled: false, modules: [], differences: false },
   videos: null,
   panel: null,
+  beside: false,
   searchScope: 'module',
   library: { tab: 'passage', commentary: null, commentaries: [], dictionary: null, book: null },
   print: { paper: 'a4', size: 11, numbers: true, headings: true, editionNotes: false, myNotes: false },
@@ -75,6 +76,7 @@ export function normalise(raw = {}) {
   }
   if (raw.videos === true || raw.videos === false) s.videos = raw.videos;
   if (typeof raw.panel === 'string' || raw.panel === null) s.panel = raw.panel ?? null;
+  if (typeof raw.beside === 'boolean') s.beside = raw.beside;
   if (['module', 'all', 'library', 'notes'].includes(raw.searchScope)) s.searchScope = raw.searchScope;
   if (raw.library && typeof raw.library === 'object') {
     if (['passage', 'word', 'dictionary', 'books', 'synopsis', 'people', 'map', 'timeline', 'installed'].includes(raw.library.tab)) s.library.tab = raw.library.tab;

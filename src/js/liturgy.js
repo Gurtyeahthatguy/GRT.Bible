@@ -98,16 +98,16 @@ function notice() {
   return box;
 }
 
-let shown = null;
+/** The day the reader moved to, kept until the real day changes. */
+let moved = null;
 
 /** The section for one date; the arrows move it a day at a time. */
-export async function liturgySection(ctx, date = shown || isoDate(new Date())) {
-  shown = date;
+export async function liturgySection(ctx, date = moved?.on === isoDate(new Date()) ? moved.to : isoDate(new Date())) {
   const section = h('section', { class: 'liturgy' });
   let asked = 0;
   const draw = async (iso) => {
     const ticket = ++asked;
-    shown = iso;
+    moved = { to: iso, on: isoDate(new Date()) };
     const day = await api.liturgy(iso);
     const italian = ctx.module().language === 'it';
     const name = (c) => (italian ? c.it : c.en);

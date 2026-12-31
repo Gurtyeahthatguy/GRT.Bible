@@ -105,17 +105,23 @@ pub fn tokens(input: &str) -> Vec<Token<'_>> {
     let mut out = Vec::new();
     let mut pos = 0;
     let mut text_start = 0;
+    let mut comments_end = true;
     while let Some(found) = input[pos..].find('<') {
         let open = pos + found;
-        let Some(length) = input[open + 1..].find('>') else { break };
-        let close = open + 1 + length;
-        let inner = &input[open + 1..close];
-        let skipped = inner.starts_with('!') || inner.starts_with('?');
-        let body = inner.trim_start_matches('/');
-        if !skipped && !body.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        let after = &input[open + 1..];
+        let skipped = after.starts_with(['!', '?']);
+        if !skipped && !after.trim_start_matches('/').starts_with(|c: char| c.is_ascii_alphabetic()) {
             pos = open + 1;
             continue;
         }
+        // A comment may hold a `>` of its own.
+        let length = if comments_end && after.starts_with("!--") { after.find("-->").map(|i| i + 2) } else { None };
+        // Once no comment closes, none after it does: looking again each time would read the rest over and over.
+        comments_end &= length.is_some() || !after.starts_with("!--");
+        let Some(length) = length.or_else(|| after.find('>')) else { break };
+        let close = open + 1 + length;
+        let inner = &input[open + 1..close];
+        let body = inner.trim_start_matches('/');
         if open > text_start {
             out.push(Token::Text(&input[text_start..open]));
         }
@@ -809,6 +815,19 @@ mod tests {
         match t {
             Target::Osis(_) | Target::Words(_) => vec![(r, r)],
         }
+    }
+
+    #[test]
+    fn a_comment_ends_where_it_says_and_loose_brackets_stay_text() {
+        assert_eq!(tokens("a<!-- b > c -->d"), [Token::Text("a"), Token::Text("d")]);
+        assert_eq!(tokens("1 < 2 <b>"), [Token::Text("1 < 2 "), Token::Tag { raw_name: "b", closing: false, empty: false, attrs: "" }]);
+        // Many brackets that open nothing are read in one pass.
+        let many = format!("{}>", "<".repeat(2_000_000));
+        assert_eq!(tokens(&many).len(), 1);
+        // So are many comments that never close.
+        let open = "<!-- a ".repeat(1_000_000);
+        assert_eq!(tokens(&open), [Token::Text(open.as_str())]);
+        assert_eq!(tokens("a<!-- b --><!-- c <b>"), [Token::Text("a")]);
     }
 
     #[test]

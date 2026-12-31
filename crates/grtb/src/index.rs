@@ -36,13 +36,17 @@ pub struct EntryHit {
 }
 
 impl EntryIndex {
+    /// The index at `path`, if it is there and finished.
+    pub fn open(path: &Path) -> Option<EntryIndex> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        db.query_row("SELECT value FROM meta WHERE key = 'complete'", [], |r| r.get::<_, String>(0)).ok()?;
+        Some(EntryIndex { db })
+    }
+
     /// Opens the index at `path`, building it first when it is missing or unfinished.
     pub fn open_or_build(module: &Module, path: &Path) -> Result<EntryIndex, String> {
-        if let Ok(db) = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
-            let done: Option<String> = db.query_row("SELECT value FROM meta WHERE key = 'complete'", [], |r| r.get(0)).ok();
-            if done.is_some() {
-                return Ok(EntryIndex { db });
-            }
+        if let Some(index) = EntryIndex::open(path) {
+            return Ok(index);
         }
         let partial = path.with_extension("building");
         let _ = std::fs::remove_file(&partial);
