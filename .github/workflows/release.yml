@@ -1,7 +1,8 @@
 # Builds the packages for Linux and Windows and attaches them, with the study
 # packs, to a release. Triggered by a tag such as v0.2.0, which must match
-# tauri.conf.json. The Android package is signed with a key kept off GitHub:
-# scripts/release-android.sh attaches it once this workflow has published.
+# tauri.conf.json. The Android package is signed with a key kept off GitHub, and
+# the .deb is the one tested in the GRT OS images: scripts/release-android.sh
+# attaches both once this workflow has published.
 
 name: release
 
@@ -129,6 +130,10 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # The one built here only proves that it builds.
+      - name: Leave the .deb to release-android.sh
+        run: rm dist/*.deb
+
       - name: Study packs
         run: cp packs/*.grtb dist/
 
@@ -157,6 +162,9 @@ jobs:
             echo
             echo "On Windows, run the \`-setup.exe\`. It is not code-signed,"
             echo "so Windows warns about an unknown publisher."
+            echo
+            echo "The \`.deb\` is built on the maintainer's machine: it is the very"
+            echo "file tested in the GRT OS images, attached a little after the rest."
             echo
             echo "The Android \`.apk\` is built and signed on the maintainer's"
             echo "machine, since the signing key is not in this repository, and"

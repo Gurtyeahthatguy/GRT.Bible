@@ -133,8 +133,10 @@ For a release, once the workflow has published the tag:
 ./scripts/release-android.sh v1.0.0
 ```
 
-builds and signs the APK, attaches it to the release and adds its line to
-`SHA256SUMS`. It needs `gh`, logged in to the repository.
+builds and signs the APK, attaches it with the `.deb` built on this machine and
+the three packs of the Fathers, then adds their lines to `SHA256SUMS` and signs
+it. Another `.deb` can be named after the tag. It needs `gh`, logged in to the
+repository.
 
 ### Rebuilding the translations
 
