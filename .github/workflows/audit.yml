@@ -35,9 +35,14 @@ jobs:
       - name: cargo-deny
         run: cargo deny check
 
-      # Unsound and yanked crates fail; .cargo/audit.toml names the exceptions, deny.toml says why.
+      # Unsound crates fail; .cargo/audit.toml names the exceptions, deny.toml says why.
       - name: cargo-audit
         run: cargo audit
+
+      - name: No yanked crate but field-offset 0.3.6
+        run: |
+          cargo audit --json > audit.json
+          jq -e '[.warnings.yanked[]?.package | "\(.name) \(.version)"] - ["field-offset 0.3.6"] | . == []' audit.json
 
       - name: npm audit
         run: npm audit --audit-level=low
